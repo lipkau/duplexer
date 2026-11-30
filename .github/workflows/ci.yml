@@ -24,7 +24,21 @@ permissions:
   contents: read
 
 jobs:
+  release-check:
+    name: Classify release changes
+    uses: lipkau/gh-tools/.github/workflows/release-check.yml@05d089f937b3c01c70ab118146858035db1293b5 # container-image/v2.0.0
+    permissions:
+      contents: read
+      pull-requests: read
+    with:
+      paths: |
+        Dockerfile
+        .dockerignore
+        pyproject.toml
+        src/
+
   quality:
+    needs: release-check
     runs-on: ubuntu-latest
 
     steps:
@@ -89,19 +103,6 @@ jobs:
 
       - run: docker build --target testing .
 
-  release-check:
-    name: Classify release changes
-    uses: lipkau/gh-tools/.github/workflows/release-check.yml@c338923403db70d6d4550e648436335e70d4f89c # container-image/v2.0.0
-    permissions:
-      contents: read
-      pull-requests: read
-    with:
-      paths: |
-        Dockerfile
-        .dockerignore
-        pyproject.toml
-        src/
-
   image:
     name: Image
     needs: [quality, test, docker-test, release-check]
@@ -115,7 +116,7 @@ jobs:
     outputs:
       digest: ${{ steps.image.outputs.digest }}
     steps:
-      - uses: lipkau/gh-tools/actions/container-image@c338923403db70d6d4550e648436335e70d4f89c # container-image/v2.0.0
+      - uses: lipkau/gh-tools/actions/container-image@05d089f937b3c01c70ab118146858035db1293b5 # container-image/v2.0.0
         id: image
         with:
           latest: main
@@ -124,7 +125,7 @@ jobs:
     name: Release image
     if: github.ref == 'refs/heads/main'
     needs: [image, release-check]
-    uses: lipkau/gh-tools/.github/workflows/release-container.yml@c338923403db70d6d4550e648436335e70d4f89c # container-image/v2.0.0
+    uses: lipkau/gh-tools/.github/workflows/release-container.yml@05d089f937b3c01c70ab118146858035db1293b5 # container-image/v2.0.0
     permissions:
       contents: write
       packages: write

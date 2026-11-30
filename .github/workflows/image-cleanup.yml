@@ -14,7 +14,7 @@ permissions: {}
 
 jobs:
   cleanup:
-    uses: lipkau/gh-tools/.github/workflows/cleanup-images.yml@c338923403db70d6d4550e648436335e70d4f89c # ghcr-cleanup/v2.0.0
+    uses: lipkau/gh-tools/.github/workflows/cleanup-images.yml@05d089f937b3c01c70ab118146858035db1293b5 # ghcr-cleanup/v2.0.0
     permissions:
       contents: read
       packages: write

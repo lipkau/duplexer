@@ -1,0 +1,16 @@
+name: Release feedback
+
+on:
+  workflow_run:
+    workflows: [Continuous Integration]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  comment:
+    uses: lipkau/gh-tools/.github/workflows/release-feedback.yml@05d089f937b3c01c70ab118146858035db1293b5 # container-image/v2.0.0
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: write

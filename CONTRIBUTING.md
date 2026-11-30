@@ -18,5 +18,6 @@ Renovate labels routine dependency updates. For a shipped change marked `release
 replace the release labels with the one that matches the actual compatibility impact. If you
 change a Renovate PR yourself, apply the label after reviewing the updated diff.
 
-If a check failed because a label was missing or wrong, correct the label and rerun the failed
-jobs. If the PR already merged, rerun the newest blocked `main` run.
+The release check runs before lint, tests and image builds. A bot comment links to the reason
+when the check rejects a PR. Correct the label and rerun the failed jobs. The bot removes its
+comment after the check passes. If the PR already merged, rerun the newest blocked `main` run.
