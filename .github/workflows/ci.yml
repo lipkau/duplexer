@@ -26,7 +26,7 @@ permissions:
 jobs:
   release-check:
     name: Classify release changes
-    uses: lipkau/gh-tools/.github/workflows/release-check.yml@05d089f937b3c01c70ab118146858035db1293b5 # container-image/v2.0.0
+    uses: lipkau/gh-tools/.github/workflows/release-check.yml@e08cb95cb678d4606cb6d345b9a4ccecc0914806 # container-image/v2.0.0
     permissions:
       contents: read
       pull-requests: read
@@ -116,7 +116,7 @@ jobs:
     outputs:
       digest: ${{ steps.image.outputs.digest }}
     steps:
-      - uses: lipkau/gh-tools/actions/container-image@05d089f937b3c01c70ab118146858035db1293b5 # container-image/v2.0.0
+      - uses: lipkau/gh-tools/actions/container-image@e08cb95cb678d4606cb6d345b9a4ccecc0914806 # container-image/v2.0.0
         id: image
         with:
           latest: main
@@ -125,7 +125,7 @@ jobs:
     name: Release image
     if: github.ref == 'refs/heads/main'
     needs: [image, release-check]
-    uses: lipkau/gh-tools/.github/workflows/release-container.yml@05d089f937b3c01c70ab118146858035db1293b5 # container-image/v2.0.0
+    uses: lipkau/gh-tools/.github/workflows/release-container.yml@e08cb95cb678d4606cb6d345b9a4ccecc0914806 # container-image/v2.0.0
     permissions:
       contents: write
       packages: write

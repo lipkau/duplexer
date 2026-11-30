@@ -12,7 +12,8 @@ label in GitHub's **Labels** sidebar:
 Review the impact against an existing installation. If you're unsure, leave the label unset and
 ask in the PR. CI checks the classification, and an unclassified change on `main` blocks image
 publication. A Conventional Commit title with `!:` requires `release:major`. Docs-only and
-test-only changes need no release label.
+test-only changes need no release label. Updates limited to the Python `dev` extra also need no
+label and do not cut a release.
 
 Renovate labels routine dependency updates. For a shipped change marked `release:review`,
 replace the release labels with the one that matches the actual compatibility impact. If you
