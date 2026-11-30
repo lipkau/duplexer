@@ -49,6 +49,7 @@ Conventional Commits, such as `fix(watcher): wait for the ready file before read
 ## Images
 
 CI publishes `ghcr.io/lipkau/duplexer`; the workflows in `.github/workflows/` define the tags.
-The release job promotes the image from the tested `main` commit when the Dockerfile, build context
-rules, Python dependencies, or application source change. Use `release:minor` or `release:major`
-on a PR that needs a larger version bump. The deployment lives in `lipkau/docker.config`.
+For PRs that affect the shipped image, explain the compatibility impact and apply exactly one of
+`release:patch`, `release:minor`, or `release:major` when opening or updating the PR. If the level is
+unclear, ask and leave the PR unlabeled. See [Contributing](CONTRIBUTING.md) for examples.
+The deployment lives in `lipkau/docker.config`.
