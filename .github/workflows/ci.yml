@@ -93,19 +93,43 @@ jobs:
     name: Image
     needs: [quality, test, docker-test]
     runs-on: ubuntu-latest
+    concurrency:
+      group: ${{ github.event_name == 'pull_request' && github.run_id || 'ghcr-publish' }}
+      queue: max
     permissions:
       contents: read
       packages: write
+    outputs:
+      digest: ${{ steps.image.outputs.digest }}
     steps:
-      # `latest` is the newest release from main (the action's default, `latest: release`).
-      - uses: lipkau/gh-tools/actions/container-image@e3ed36df3d68c66d7ebf27f5ab0d3b0a7cf45af3 # container-image/v1.0.0
+      - uses: lipkau/gh-tools/actions/container-image@592f9a7b7fdb30257a088225d32971ae66b3b96f # container-image/v2.0.0
+        id: image
+        with:
+          latest: main
+
+  release:
+    name: Release image
+    if: github.ref == 'refs/heads/main'
+    needs: image
+    uses: lipkau/gh-tools/.github/workflows/release-container.yml@592f9a7b7fdb30257a088225d32971ae66b3b96f # container-image/v2.0.0
+    permissions:
+      contents: write
+      packages: write
+      pull-requests: read
+    with:
+      digest: ${{ needs.image.outputs.digest }}
+      paths: |
+        Dockerfile
+        .dockerignore
+        pyproject.toml
+        src/
 
   # The only check the main branch ruleset requires, so the matrix can change freely.
   # Add every new job to `needs`.
   ci-result:
     name: CI result
     if: always()
-    needs: [quality, test, docker-test, image]
+    needs: [quality, test, docker-test, image, release]
     runs-on: ubuntu-latest
     steps:
       - name: Fail unless every job passed or was skipped

@@ -49,4 +49,6 @@ Conventional Commits, such as `fix(watcher): wait for the ready file before read
 ## Images
 
 CI publishes `ghcr.io/lipkau/duplexer`; the workflows in `.github/workflows/` define the tags.
-This repository only publishes images. The deployment lives in `lipkau/home.lab`.
+The release job promotes the image from the tested `main` commit when the Dockerfile, build context
+rules, Python dependencies, or application source change. Use `release:minor` or `release:major`
+on a PR that needs a larger version bump. The deployment lives in `lipkau/docker.config`.
