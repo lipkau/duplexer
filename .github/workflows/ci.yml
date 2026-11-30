@@ -5,7 +5,6 @@ name: Continuous Integration
 on:
   push:
     branches: [main]
-    tags: ["v*.*.*"]
     paths-ignore:
       - ".github/**"
       - "!.github/workflows/**" # Still include workflow changes
@@ -15,7 +14,7 @@ on:
     branches: [main]
   workflow_dispatch:
 
-# Pull requests cancel superseded runs; every push to main and every tag publishes its image.
+# Pull requests cancel superseded runs. Releases promote the image built on main.
 concurrency:
   group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: true
@@ -26,7 +25,7 @@ permissions:
 jobs:
   release-check:
     name: Classify release changes
-    uses: lipkau/gh-tools/.github/workflows/release-check.yml@e08cb95cb678d4606cb6d345b9a4ccecc0914806 # container-image/v2.0.0
+    uses: lipkau/gh-tools/.github/workflows/release-check.yml@4e07bac531325a5bc006f8614850d80532f225f2 # container-image/v2.0.0
     permissions:
       contents: read
       pull-requests: read
@@ -67,7 +66,7 @@ jobs:
     needs: quality
     strategy:
       matrix:
-        python-version: ["3.12", "3.13", "3.14"]
+        python-version: ["3.12", "3.13", "3.14", "3.15"]
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -84,11 +83,11 @@ jobs:
 
       - name: Run performance tests
         run: make test-performance
-        if: matrix.python-version == '3.14'
+        if: matrix.python-version == '3.15'
 
       - name: Upload coverage
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
-        if: matrix.python-version == '3.14'
+        if: matrix.python-version == '3.15'
         with:
           files: ./coverage.xml
 
@@ -105,6 +104,7 @@ jobs:
 
   image:
     name: Image
+    if: github.ref_type != 'tag'
     needs: [quality, test, docker-test, release-check]
     runs-on: ubuntu-latest
     concurrency:
@@ -116,7 +116,7 @@ jobs:
     outputs:
       digest: ${{ steps.image.outputs.digest }}
     steps:
-      - uses: lipkau/gh-tools/actions/container-image@e08cb95cb678d4606cb6d345b9a4ccecc0914806 # container-image/v2.0.0
+      - uses: lipkau/gh-tools/actions/container-image@4e07bac531325a5bc006f8614850d80532f225f2 # container-image/v2.0.0
         id: image
         with:
           latest: main
@@ -125,7 +125,7 @@ jobs:
     name: Release image
     if: github.ref == 'refs/heads/main'
     needs: [image, release-check]
-    uses: lipkau/gh-tools/.github/workflows/release-container.yml@e08cb95cb678d4606cb6d345b9a4ccecc0914806 # container-image/v2.0.0
+    uses: lipkau/gh-tools/.github/workflows/release-container.yml@4e07bac531325a5bc006f8614850d80532f225f2 # container-image/v2.0.0
     permissions:
       contents: write
       packages: write

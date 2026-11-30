@@ -61,6 +61,8 @@ docker run -d \
 - `sha-<commit>` — a build by commit
 - `pr-<number>` — a pull request build, eligible for cleanup seven days after publication
 
+The legacy `v1` and `dev` tags are frozen.
+
 For Docker Compose examples (including paperless-ngx integration), see [`docker-compose.examples.md`](docker-compose.examples.md).
 
 ## Configuration

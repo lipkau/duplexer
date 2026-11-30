@@ -17,8 +17,13 @@ label and do not cut a release.
 
 Renovate labels routine dependency updates. For a shipped change marked `release:review`,
 replace the release labels with the one that matches the actual compatibility impact. If you
-change a Renovate PR yourself, apply the label after reviewing the updated diff.
+change a Renovate PR yourself, review the final diff. Have a maintainer remove and reapply
+the label, even if the level stays the same.
 
 The release check runs before lint, tests and image builds. A bot comment links to the reason
 when the check rejects a PR. Correct the label and rerun the failed jobs. The bot removes its
 comment after the check passes. If the PR already merged, rerun the newest blocked `main` run.
+
+A direct push or merge without a matching PR blocks publication. Review the unpublished
+changes and get approval for an explicit `vX.Y.Z` tag on the current `main` commit. A tag
+push starts no image build. Run CI on `main` to publish the reviewed baseline.
