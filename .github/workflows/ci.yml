@@ -5,7 +5,6 @@ name: Continuous Integration
 on:
   push:
     branches: [main]
-    tags: ["v*.*.*"]
     paths-ignore:
       - ".github/**"
       - "!.github/workflows/**" # Still include workflow changes
@@ -15,7 +14,7 @@ on:
     branches: [main]
   workflow_dispatch:
 
-# Pull requests cancel superseded runs; every push to main and every tag publishes its image.
+# Pull requests cancel superseded runs. Releases promote the image built on main.
 concurrency:
   group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: true
@@ -24,7 +23,21 @@ permissions:
   contents: read
 
 jobs:
+  release-check:
+    name: Classify release changes
+    uses: lipkau/gh-tools/.github/workflows/release-check.yml@5f8881d3cb752129120e9d6e268e5115e555f530 # container-image/v2.0.0
+    permissions:
+      contents: read
+      pull-requests: read
+    with:
+      paths: |
+        Dockerfile
+        .dockerignore
+        pyproject.toml
+        src/
+
   quality:
+    needs: release-check
     runs-on: ubuntu-latest
 
     steps:
@@ -53,7 +66,7 @@ jobs:
     needs: quality
     strategy:
       matrix:
-        python-version: ["3.12", "3.13", "3.14"]
+        python-version: ["3.12", "3.13", "3.14", "3.15"]
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -70,11 +83,11 @@ jobs:
 
       - name: Run performance tests
         run: make test-performance
-        if: matrix.python-version == '3.14'
+        if: matrix.python-version == '3.15'
 
       - name: Upload coverage
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
-        if: matrix.python-version == '3.14'
+        if: matrix.python-version == '3.15'
         with:
           files: ./coverage.xml
 
@@ -91,21 +104,42 @@ jobs:
 
   image:
     name: Image
-    needs: [quality, test, docker-test]
+    if: github.ref_type != 'tag'
+    needs: [quality, test, docker-test, release-check]
     runs-on: ubuntu-latest
+    concurrency:
+      group: ${{ github.event_name == 'pull_request' && github.run_id || 'ghcr-publish' }}
+      queue: max
     permissions:
       contents: read
       packages: write
+    outputs:
+      digest: ${{ steps.image.outputs.digest }}
     steps:
-      # `latest` is the newest release from main (the action's default, `latest: release`).
-      - uses: lipkau/gh-tools/actions/container-image@e3ed36df3d68c66d7ebf27f5ab0d3b0a7cf45af3 # container-image/v1.0.0
+      - uses: lipkau/gh-tools/actions/container-image@5f8881d3cb752129120e9d6e268e5115e555f530 # container-image/v2.0.0
+        id: image
+        with:
+          latest: main
+
+  release:
+    name: Release image
+    if: github.ref == 'refs/heads/main'
+    needs: [image, release-check]
+    uses: lipkau/gh-tools/.github/workflows/release-container.yml@5f8881d3cb752129120e9d6e268e5115e555f530 # container-image/v2.0.0
+    permissions:
+      contents: write
+      packages: write
+      pull-requests: read
+    with:
+      digest: ${{ needs.image.outputs.digest }}
+      paths: ${{ needs.release-check.outputs.paths }}
 
   # The only check the main branch ruleset requires, so the matrix can change freely.
   # Add every new job to `needs`.
   ci-result:
     name: CI result
     if: always()
-    needs: [quality, test, docker-test, image]
+    needs: [quality, test, docker-test, release-check, image, release]
     runs-on: ubuntu-latest
     steps:
       - name: Fail unless every job passed or was skipped
