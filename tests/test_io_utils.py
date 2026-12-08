@@ -1,10 +1,14 @@
 """Tests for I/O utilities."""
 
 import os
+import threading
 import time
 from dataclasses import replace
 from pathlib import Path
 
+import pytest
+
+from duplexer.cli import _publish
 from duplexer.io_utils import (
     cleanup_ready_file,
     ensure_dir,
@@ -122,6 +126,53 @@ def test_safe_move(tmp_path):
     assert moved_path_conflict == dest_dir / "move_me_1.txt"
     assert not source_file.exists()
     assert moved_path_conflict.exists()
+
+
+@pytest.mark.parametrize(
+    "move",
+    [
+        pytest.param(
+            lambda source, dest_dir: _publish(source, dest_dir / "scan.pdf"), id="publish"
+        ),
+        pytest.param(safe_move, id="archive"),
+    ],
+)
+def test_two_moves_to_the_same_name_at_the_same_time_keep_both_files(tmp_path, monkeypatch, move):
+    """Two scans moved to `scan.pdf` together, with `scan.pdf` already taken, must not both pick `scan_1.pdf`."""
+    dest_dir = tmp_path / "dest"
+    dest_dir.mkdir()
+    (dest_dir / "scan.pdf").write_text("earlier")
+    first, second = tmp_path / "first" / "scan.pdf", tmp_path / "second" / "scan.pdf"
+    for source in (first, second):
+        source.parent.mkdir()
+        source.write_text(source.parent.name)
+
+    # Hold the first move after it has chosen its name, until the second has had its chance.
+    first_is_moving, release_first = threading.Event(), threading.Event()
+
+    def held_if_first(real_move):
+        def move_file(self, target):
+            if self == first:
+                first_is_moving.set()
+                release_first.wait(5)
+            return real_move(self, target)
+
+        return move_file
+
+    monkeypatch.setattr(Path, "rename", held_if_first(Path.rename))
+    monkeypatch.setattr(Path, "replace", held_if_first(Path.replace))
+
+    first_move = threading.Thread(target=move, args=(first, dest_dir))
+    first_move.start()
+    assert first_is_moving.wait(5)
+    second_move = threading.Thread(target=move, args=(second, dest_dir))
+    second_move.start()
+    second_move.join(0.5)  # Without the lock, the second move picks the same name and lands first.
+    release_first.set()
+    first_move.join(5)
+    second_move.join(5)
+
+    assert sorted(f.read_text() for f in dest_dir.iterdir()) == ["earlier", "first", "second"]
 
 
 def test_get_output_path():
