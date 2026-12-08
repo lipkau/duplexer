@@ -587,3 +587,146 @@ def test_handler_ignores_pdf_moved_into_a_subfolder(temp_dirs):
     handler.on_moved(FileMovedEvent(str(temp_dirs["ingest"] / "scan.pdf"), str(archived)))
 
     assert handler.pending_files == {}
+
+
+def _archiving_callback(archive: Path, processed: list[int]):
+    """Stand in for process_pdf_file: record the page count, then move the file out of /ingest."""
+    from pypdf import PdfReader
+
+    def callback(path: Path):
+        processed.append(len(PdfReader(path).pages))
+        path.rename(archive / f"{len(processed)}.pdf")
+
+    return callback
+
+
+def test_scan_once_processes_a_reused_name_after_the_file_left(temp_dirs):
+    """Test that a later scan with the name of an archived one is processed."""
+    scan = temp_dirs["ingest"] / "scan.pdf"
+    processed: list[int] = []
+    watcher = FileWatcher(
+        input_dir=temp_dirs["ingest"],
+        process_callback=_archiving_callback(temp_dirs["archive"], processed),
+        pattern="*.pdf",
+        stability_seconds=0.05,
+    )
+
+    create_test_pdf(scan, ["F1", "B1"])
+    time.sleep(0.1)
+    assert watcher.scan_once() == 1
+
+    create_test_pdf(scan, ["F1", "F2", "B2", "B1"])
+    time.sleep(0.1)
+    assert watcher.scan_once() == 1
+
+    assert processed == [2, 4]
+    assert watcher.processed_files == set()
+
+
+def test_handler_processes_a_reused_name_after_the_file_left(temp_dirs):
+    """Test that the handler doesn't ignore events for a name whose file it archived."""
+    scan = temp_dirs["ingest"] / "scan.pdf"
+    processed: list[int] = []
+    handler = ProcessingHandler(
+        pattern="*.pdf",
+        process_callback=_archiving_callback(temp_dirs["archive"], processed),
+        require_ready_file=False,
+        stability_seconds=0.05,
+    )
+
+    create_test_pdf(scan, ["F1", "B1"])
+    time.sleep(0.1)
+    handler._check_file_ready(scan)
+    assert processed == [2]
+
+    create_test_pdf(scan, ["F1", "F2", "B2", "B1"])
+    handler._mark_pending(scan)  # as the new file's events would
+    time.sleep(0.5)
+
+    assert processed == [2, 4]
+    assert handler.processed_files == set()
+
+
+def test_handler_checks_a_file_that_took_the_name_during_processing(temp_dirs, tmp_path):
+    """Test that a new file arriving while its name is being processed isn't lost.
+
+    Its events arrive while the path is still marked as processed, so they are ignored.
+    """
+    scan = temp_dirs["ingest"] / "scan.pdf"
+    next_scan = tmp_path / "next.pdf"
+    create_test_pdf(next_scan, ["F1", "F2", "B2", "B1"])
+    processed: list[int] = []
+    archive_and_process = _archiving_callback(temp_dirs["archive"], processed)
+
+    def callback(path: Path):
+        archive_and_process(path)
+        if next_scan.exists():
+            next_scan.rename(path)
+            handler._mark_pending(path)  # the event, while the path counts as processed
+
+    handler = ProcessingHandler(
+        pattern="*.pdf",
+        process_callback=callback,
+        require_ready_file=False,
+        stability_seconds=0.05,
+    )
+
+    create_test_pdf(scan, ["F1", "B1"])
+    time.sleep(0.1)
+    handler._check_file_ready(scan)
+    time.sleep(0.5)
+
+    assert processed == [2, 4]
+
+
+def test_handler_processes_a_reused_name_after_a_stuck_file_was_deleted(temp_dirs):
+    """Test that a file that couldn't be moved stops blocking its name once someone deletes it."""
+    from watchdog.events import FileDeletedEvent
+
+    scan = temp_dirs["ingest"] / "scan.pdf"
+    processed: list[str] = []
+    handler = ProcessingHandler(
+        pattern="*.pdf",
+        process_callback=lambda path: processed.append(path.name),  # leaves the file in place
+        require_ready_file=False,
+        stability_seconds=0.05,
+    )
+
+    create_test_pdf(scan, ["F1", "B1"])
+    time.sleep(0.1)
+    handler._check_file_ready(scan)
+    assert scan in handler.processed_files
+
+    scan.unlink()
+    handler.on_deleted(FileDeletedEvent(str(scan)))
+    create_test_pdf(scan, ["F1", "F2", "B2", "B1"])
+    handler._mark_pending(scan)  # as the new file's events would
+    time.sleep(0.5)
+
+    assert processed == ["scan.pdf", "scan.pdf"]
+
+
+def test_handler_processes_a_reused_name_after_a_stuck_file_was_renamed(temp_dirs):
+    """Test that renaming a file that couldn't be moved frees its name, as deleting it does."""
+    scan = temp_dirs["ingest"] / "scan.pdf"
+    processed: list[str] = []
+    handler = ProcessingHandler(
+        pattern="*.pdf",
+        process_callback=lambda path: processed.append(path.name),  # leaves the file in place
+        require_ready_file=False,
+        stability_seconds=0.05,
+    )
+
+    create_test_pdf(scan, ["F1", "B1"])
+    time.sleep(0.1)
+    handler._check_file_ready(scan)
+    assert scan in handler.processed_files
+
+    stuck = temp_dirs["ingest"] / "stuck.txt"
+    scan.rename(stuck)
+    handler.on_moved(FileMovedEvent(str(scan), str(stuck)))
+    create_test_pdf(scan, ["F1", "F2", "B2", "B1"])
+    handler._mark_pending(scan)  # as the new file's events would
+    time.sleep(0.5)
+
+    assert processed == ["scan.pdf", "scan.pdf"]

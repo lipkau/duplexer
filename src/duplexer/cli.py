@@ -11,11 +11,14 @@ import click
 
 from duplexer.interleave import DuplexError, InvalidPageCountError, interleave_duplex
 from duplexer.io_utils import (
-    already_processed,
     cleanup_ready_file,
     ensure_dir,
+    free_path,
     get_output_path,
+    read_publish_record,
+    remove_publish_record,
     safe_move,
+    write_publish_record,
 )
 from duplexer.watcher import FileWatcher
 
@@ -45,6 +48,47 @@ def str_to_bool(value: str) -> bool:
     return value.lower() in ("true", "1", "yes", "on")
 
 
+def _publish(tmp_path: Path, output_path: Path) -> Path:
+    """Move a finished output into place and return where it landed."""
+    # A rescan that reuses a filename must not replace an earlier output the consumer hasn't
+    # taken yet.
+    destination = free_path(output_path)
+    tmp_path.replace(destination)
+    return destination
+
+
+def _archive_original(file_path: Path, archive_dir: Path) -> None:
+    if safe_move(file_path, archive_dir):
+        cleanup_ready_file(file_path)
+        remove_publish_record(file_path, archive_dir)
+    else:
+        logger.warning(
+            f"Failed to archive {file_path.name}; the next attempt archives it "
+            "without publishing it again"
+        )
+
+
+def _finish_interrupted_run(
+    file_path: Path, tmp_output: Path, output_path: Path, archive_dir: Path
+) -> None:
+    """Complete a run that stopped after its publish record was written."""
+    if tmp_output.exists():
+        try:
+            published = _publish(tmp_output, output_path)
+        except Exception as e:
+            logger.error(f"Failed to publish {tmp_output.name} for {file_path.name}: {e}")
+            return
+        logger.info(f"Finished interrupted run of {file_path.name}: created {published.name}")
+    else:
+        # Treated as published rather than made again: either it is in /completed or the consumer
+        # took it, and the temporary output is gone either way. Logged loudly in case it wasn't.
+        logger.warning(
+            f"{file_path.name} was published before an interruption; archiving it without a "
+            f"new output (its temporary output {tmp_output.name} is gone)"
+        )
+    _archive_original(file_path, archive_dir)
+
+
 def process_pdf_file(
     file_path: Path,
     output_dir: Path,
@@ -71,9 +115,14 @@ def process_pdf_file(
     """
     logger.info(f"Processing: {file_path.name}")
 
-    # Check if already processed
-    if already_processed(file_path, output_dir, archive_dir, output_suffix):
-        logger.info(f"Skipping {file_path.name} (already processed)")
+    recorded_tmp = read_publish_record(file_path, archive_dir)
+    if recorded_tmp is not None:
+        _finish_interrupted_run(
+            file_path,
+            output_dir / recorded_tmp,
+            get_output_path(file_path, output_dir, output_suffix),
+            archive_dir,
+        )
         return
 
     # Validate PDF
@@ -89,11 +138,13 @@ def process_pdf_file(
     # Prepare output path
     output_path = get_output_path(file_path, output_dir, output_suffix)
 
-    # Process in temp file then move atomically
+    # Process in temp file then move atomically. The temp file sits in output_dir so the
+    # rename stays on one filesystem, and ends in ".part" because paperless-ngx consumes
+    # output_dir and would pick up an empty or half-written ".pdf".
     tmp_path = None
     try:
         with tempfile.NamedTemporaryFile(
-            mode="wb", suffix=".pdf", delete=False, dir=output_dir
+            mode="wb", suffix=".pdf.part", delete=False, dir=output_dir
         ) as tmp_file:
             tmp_path = Path(tmp_file.name)
 
@@ -104,22 +155,18 @@ def process_pdf_file(
             insert_blank_lastback=insert_blank_lastback,
         )
 
-        # Atomic move to final location
+        write_publish_record(file_path, archive_dir, tmp_path)
         try:
-            tmp_path.replace(output_path)
-            logger.info(f"Successfully created: {output_path.name}")
+            published = _publish(tmp_path, output_path)
+            logger.info(f"Successfully created: {published.name}")
         except Exception as e:
-            # Clean up temp file if replace fails
+            # Nothing was published, so the record must not mark the input as done.
+            remove_publish_record(file_path, archive_dir)
             if tmp_path and tmp_path.exists():
                 tmp_path.unlink()
             raise DuplexError(f"Failed to write output file: {e}") from e
 
-        # Archive original
-        archive_result = safe_move(file_path, archive_dir)
-        if archive_result:
-            cleanup_ready_file(file_path)
-        else:
-            logger.warning(f"Failed to archive {file_path.name}")
+        _archive_original(file_path, archive_dir)
 
     except InvalidPageCountError as e:
         logger.error(f"Invalid page count for {file_path.name}: {e}")

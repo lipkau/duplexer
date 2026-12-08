@@ -40,6 +40,8 @@ reverse order. Duplexer automatically interleaves these pages into the correct o
 3. Pages are interleaved and written to `/completed`
 4. Original is archived to `/ingest/archive`
 
+A scan whose name is already taken gets a number: `scan.duplex_1.pdf` in `/completed`, `scan_1.pdf` in the archive.
+
 ## Quick Start with Docker
 
 Pull and run:

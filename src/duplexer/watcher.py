@@ -15,6 +15,35 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+
+def _file_identity(file_path: Path) -> tuple[int, int, int] | None:
+    """Return what tells this file apart from a later one with the same name, or None if gone."""
+    try:
+        stat = file_path.stat()
+    except OSError:
+        return None
+    return (stat.st_ino, stat.st_size, stat.st_mtime_ns)
+
+
+def _forget_if_left(
+    file_path: Path, identity_before: tuple[int, int, int] | None, processed_files: set[Path]
+) -> bool:
+    """
+    Drop a processed path from `processed_files` once its file has left the input directory.
+
+    The path stays only while the same file is still in place, which happens when it could be
+    neither archived nor moved to failed. Otherwise the name is free for a later scan.
+
+    Returns:
+        True if a different file now has this name, so it needs a check of its own.
+    """
+    identity_after = _file_identity(file_path)
+    if identity_after is not None and identity_after == identity_before:
+        return False
+    processed_files.discard(file_path)
+    return identity_after is not None
+
+
 # Try to import watchdog, fall back to polling if unavailable
 try:
     from watchdog.events import FileSystemEvent, FileSystemEventHandler
@@ -92,7 +121,7 @@ class ProcessingHandler(FileSystemEventHandler):
         """Handle a rename inside the watched folder, such as `scan.pdf.part` to `scan.pdf`.
 
         A file moved in from outside the folder arrives as a creation on Linux, so only renames
-        within the folder are queued here.
+        within the folder are queued here. The source name is free again, as after a deletion.
         """
         if event.is_directory:
             return
@@ -100,11 +129,26 @@ class ProcessingHandler(FileSystemEventHandler):
         source = Path(str(event.src_path))  # Ensure string conversion from bytes
         file_path = Path(str(event.dest_path))
         logger.debug(f"File moved event: {source} -> {file_path}")
+        with self.pending_lock:
+            self.processed_files.discard(source)
         if file_path.parent != source.parent:
             # macOS FSEvents also reports a move into a subfolder, such as the archive of a
             # processed scan. Queuing it would process the scan a second time.
             return
         self._mark_pending(file_path)
+
+    def on_deleted(self, event: FileSystemEvent) -> None:
+        """Forget a deleted file, so a later file with its name is processed.
+
+        A file stays marked as processed while it can be neither archived nor moved to failed.
+        """
+        if event.is_directory:
+            return
+
+        file_path = Path(str(event.src_path))  # Ensure string conversion from bytes
+        logger.debug(f"File deleted event: {file_path}")
+        with self.pending_lock:
+            self.processed_files.discard(file_path)
 
     def _mark_pending(self, file_path: Path) -> None:
         """Mark a file as pending for stability check."""
@@ -161,10 +205,17 @@ class ProcessingHandler(FileSystemEventHandler):
             return
 
         # Process outside the lock
+        identity_before = _file_identity(file_path)
         try:
             self.process_callback(file_path)
         except Exception as e:
             logger.error(f"Failed to process {file_path.name}: {e}")
+
+        with self.pending_lock:
+            replaced = _forget_if_left(file_path, identity_before, self.processed_files)
+        if replaced:
+            # Events for this path were ignored during processing, so check the new file now.
+            self._mark_pending(file_path)
 
 
 class FileWatcher:
@@ -239,11 +290,14 @@ class FileWatcher:
 
             if is_file_ready(file_path, self.require_ready_file, self.stability_seconds):
                 self.processed_files.add(file_path)
+                identity_before = _file_identity(file_path)
                 try:
                     self.process_callback(file_path)
                     processed_count += 1
                 except Exception as e:
                     logger.error(f"Failed to process {file_path.name}: {e}")
+                # A new file with this name is picked up by the next scan.
+                _forget_if_left(file_path, identity_before, self.processed_files)
 
         return processed_count
 

@@ -1,5 +1,6 @@
 """I/O utilities for atomic writes and file stability checks."""
 
+import json
 import logging
 import time
 from pathlib import Path
@@ -93,45 +94,73 @@ def is_file_ready(file_path: Path, require_ready_file: bool, stability_seconds: 
         return is_file_stable(file_path, stability_seconds)
 
 
-def already_processed(
-    input_path: Path, output_dir: Path, archive_dir: Path, output_suffix: str
-) -> bool:
+def free_path(path: Path) -> Path:
+    """Return `path`, or `<stem>_<n><suffix>` beside it if that name is taken."""
+    candidate = path
+    counter = 1
+    while candidate.exists():
+        candidate = path.with_name(f"{path.stem}_{counter}{path.suffix}")
+        counter += 1
+    return candidate
+
+
+# A publish record says that an input's output is about to be published, or was. It is written
+# before the output is moved into place and removed once the input is archived, so a run cut short
+# between those steps is finished on the next attempt instead of skipped or done again: if the
+# consumer has already taken the output from /completed, nothing else would show it was published.
+PUBLISH_RECORD_DIR = ".publishing"
+
+
+def _publish_record_path(input_path: Path, archive_dir: Path) -> Path:
+    return archive_dir / PUBLISH_RECORD_DIR / f"{input_path.name}.json"
+
+
+def _fingerprint(input_path: Path) -> dict[str, int]:
+    # Size and modification time tell a scan apart from a later one that reuses its name.
+    stat = input_path.stat()
+    return {"size": stat.st_size, "mtime_ns": stat.st_mtime_ns}
+
+
+def write_publish_record(input_path: Path, archive_dir: Path, tmp_output: Path) -> None:
+    """Record that `tmp_output`, the finished output of `input_path`, is being published."""
+    record_path = _publish_record_path(input_path, archive_dir)
+    ensure_dir(record_path.parent)
+    record = {**_fingerprint(input_path), "tmp_output": tmp_output.name}
+    partial = record_path.with_name(record_path.name + ".tmp")
+    partial.write_text(json.dumps(record))
+    partial.replace(record_path)
+
+
+def read_publish_record(input_path: Path, archive_dir: Path) -> str | None:
     """
-    Check if file has already been processed.
+    Return the temporary output name recorded for this exact input, or None.
 
-    Args:
-        input_path: Input file path
-        output_dir: Output directory
-        archive_dir: Archive directory
-        output_suffix: Suffix added to output files (e.g., ".duplex")
-
-    Returns:
-        True if file has already been processed
+    A record left by an earlier scan with the same name doesn't match and is ignored.
     """
-    stem = input_path.stem
-    ext = input_path.suffix
+    record_path = _publish_record_path(input_path, archive_dir)
+    try:
+        record = json.loads(record_path.read_text())
+        if {k: record[k] for k in ("size", "mtime_ns")} != _fingerprint(input_path):
+            return None
+        tmp_name = str(record["tmp_output"])
+        # The record sits on a share; never let it point outside the output directory.
+        if not tmp_name or Path(tmp_name).name != tmp_name:
+            raise ValueError(f"not a file name: {tmp_name!r}")
+        return tmp_name
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        logger.warning(f"Ignoring unreadable publish record {record_path}: {e}")
+        return None
 
-    # Check if output exists and is newer than input
-    output_name = f"{stem}{output_suffix}{ext}"
-    output_path = output_dir / output_name
 
-    if output_path.exists():
-        try:
-            input_mtime = input_path.stat().st_mtime
-            output_mtime = output_path.stat().st_mtime
-            if output_mtime >= input_mtime:
-                logger.debug(f"{input_path.name} already processed (output {output_name} is newer)")
-                return True
-        except Exception as e:
-            logger.warning(f"Failed to compare timestamps: {e}")
-
-    # Check if file exists in archive
-    archive_path = archive_dir / input_path.name
-    if archive_path.exists():
-        logger.debug(f"{input_path.name} already archived")
-        return True
-
-    return False
+def remove_publish_record(input_path: Path, archive_dir: Path) -> None:
+    """Remove the publish record of `input_path`, if any."""
+    record_path = _publish_record_path(input_path, archive_dir)
+    try:
+        record_path.unlink(missing_ok=True)
+    except OSError as e:
+        logger.warning(f"Failed to remove publish record {record_path}: {e}")
 
 
 def safe_move(source: Path, dest_dir: Path) -> Path | None:
@@ -146,16 +175,8 @@ def safe_move(source: Path, dest_dir: Path) -> Path | None:
         Final destination path, or None if move failed
     """
     ensure_dir(dest_dir)
-    dest = dest_dir / source.name
-
-    # Handle name conflicts
-    if dest.exists():
-        base = source.stem
-        ext = source.suffix
-        counter = 1
-        while dest.exists():
-            dest = dest_dir / f"{base}_{counter}{ext}"
-            counter += 1
+    dest = free_path(dest_dir / source.name)
+    if dest.name != source.name:
         logger.debug(f"Destination exists, using: {dest.name}")
 
     try:
