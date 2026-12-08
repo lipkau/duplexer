@@ -13,29 +13,22 @@ LABEL org.opencontainers.image.title="Duplexer" \
 # Python environment configuration
 ENV PYTHONUNBUFFERED=1 \
   PYTHONDONTWRITEBYTECODE=1 \
-  PYTHONPATH=/app \
   PIP_NO_CACHE_DIR=1 \
   PIP_DISABLE_PIP_VERSION_CHECK=1
 
-# Set working directory
-WORKDIR /app
-
-# Copy dependency file first for better layer caching
-COPY pyproject.toml ./
-
-# Copy application source code
-COPY src/ ./src/
-
-# Install package (non-editable for production). pip is only needed for this step, so
-# remove it afterwards to keep pip and the packages it vendors out of the image.
-RUN pip install --no-cache-dir --disable-pip-version-check --no-compile . \
+# Install the package into site-packages from a bind mount of the build context, so no copy of
+# the sources stays in the image. `rw` lets setuptools write its build files; they are discarded.
+# pip is only needed for this step, so remove it afterwards to keep pip and the packages it
+# vendors out of the image.
+RUN --mount=type=bind,target=/tmp/duplexer-src,rw \
+  pip install --no-cache-dir --disable-pip-version-check --no-compile /tmp/duplexer-src \
   && pip uninstall -y pip
 
 # Create non-root user and volume mount points
 RUN addgroup -S -g 1000 appuser && \
   adduser -S -D -H -u 1000 -G appuser -s /sbin/nologin appuser && \
   mkdir -p /ingest /completed && \
-  chown -R appuser:appuser /ingest /completed /app
+  chown appuser:appuser /ingest /completed
 
 # Switch to non-root user
 USER appuser
@@ -60,7 +53,13 @@ CMD ["watch"]
 # Stage 2: Testing image for CI (never published)
 FROM runtime AS testing
 
+# Check the image as it ships: the CLI starts as appuser, who can't write to any directory Python
+# imports from (including the working directory), so the service can't replace its own code.
+RUN python -m duplexer --help \
+  && python -c 'import os, sys; w = [p for p in sys.path if os.access(p or ".", os.W_OK)]; sys.exit(f"appuser can write to {w}" if w else 0)'
+
 USER root
+WORKDIR /app
 
 # The runtime stage has no pip, so bootstrap it from the standard library.
 COPY . ./
