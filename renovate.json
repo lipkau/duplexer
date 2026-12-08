@@ -77,9 +77,10 @@
       "minimumReleaseAge": "3 days"
     },
     {
-      "description": "Lock file maintenance moves the shipped versions within their ranges, a compatible change",
+      "description": "Lock file maintenance moves the shipped versions within their ranges, a compatible change. A lock file has no release date to wait for, and Renovate doesn't know that uv applies exclude-newer itself, so it would hold the branch forever without minimumReleaseAge null",
       "matchManagers": ["pip-compile"],
       "matchUpdateTypes": ["lockFileMaintenance"],
+      "minimumReleaseAge": null,
       "addLabels": ["release:patch"],
       "commitBody": "Release: patch"
     }
