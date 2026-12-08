@@ -27,3 +27,10 @@ comment after the check passes. If the PR already merged, rerun the newest block
 A direct push or merge without a matching PR blocks publication. Review the unpublished
 changes and get approval for an explicit `vX.Y.Z` tag on the current `main` commit. A tag
 push starts no image build. Run CI on `main` to publish the reviewed baseline.
+
+## Version
+
+The repository holds no version number. A checkout reports a development version from Git, such
+as `1.0.7.dev2+g1234567`. On `main`, the release check plans the next version from the release
+labels, and CI builds it into the image before the release tags that image. If a release refuses
+an image built for another version, rerun all jobs of that `main` run.

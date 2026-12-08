@@ -192,7 +192,7 @@ def process_pdf_file(
 
 
 @click.group()
-@click.version_option(version="0.1.0")
+@click.version_option(package_name="duplexer")
 def cli():
     """Duplexer - Interleave manually duplex-scanned PDFs."""
     pass

@@ -26,9 +26,14 @@ COPY pyproject.toml ./
 # Copy application source code
 COPY src/ ./src/
 
+# The release this image is built for, such as v1.2.3. CI plans it before the release tag
+# exists; without it, --version reports 0.0.0+unknown.
+ARG VERSION=
+
 # Install package (non-editable for production). pip is only needed for this step, so
 # remove it afterwards to keep pip and the packages it vendors out of the image.
-RUN pip install --no-cache-dir --disable-pip-version-check --no-compile . \
+RUN if [ -n "$VERSION" ]; then export SETUPTOOLS_SCM_PRETEND_VERSION="${VERSION#v}"; fi \
+  && pip install --no-cache-dir --disable-pip-version-check --no-compile . \
   && pip uninstall -y pip
 
 # Create non-root user and volume mount points
