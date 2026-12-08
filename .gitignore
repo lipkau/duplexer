@@ -11,6 +11,8 @@ coverage.json
 
 # Tools
 .venv/
+# make venv created this before it moved to .venv
+/venv/
 .ruff_cache/
 node_modules/
 
