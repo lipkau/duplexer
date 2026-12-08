@@ -5,6 +5,7 @@ import os
 import sys
 import tempfile
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 
 import click
@@ -89,6 +90,14 @@ def _finish_interrupted_run(
     _archive_original(file_path, archive_dir)
 
 
+def _quarantine(file_path: Path, failed_dir: Path, tmp_path: Path | None) -> None:
+    """Move a failed input to `failed_dir`, leaving no temporary output or ready file behind."""
+    if tmp_path is not None:
+        tmp_path.unlink(missing_ok=True)
+    safe_move(file_path, failed_dir)
+    cleanup_ready_file(file_path)
+
+
 def process_pdf_file(
     file_path: Path,
     output_dir: Path,
@@ -125,17 +134,6 @@ def process_pdf_file(
         )
         return
 
-    # Validate PDF
-    from duplexer.interleave import validate_pdf
-
-    valid, error = validate_pdf(file_path)
-    if not valid:
-        logger.error(f"Invalid PDF {file_path.name}: {error}")
-        safe_move(file_path, failed_dir)
-        cleanup_ready_file(file_path)
-        return
-
-    # Prepare output path
     output_path = get_output_path(file_path, output_dir, output_suffix)
 
     # Process in temp file then move atomically. The temp file sits in output_dir so the
@@ -162,33 +160,16 @@ def process_pdf_file(
         except Exception as e:
             # Nothing was published, so the record must not mark the input as done.
             remove_publish_record(file_path, archive_dir)
-            if tmp_path and tmp_path.exists():
-                tmp_path.unlink()
             raise DuplexError(f"Failed to write output file: {e}") from e
 
         _archive_original(file_path, archive_dir)
 
-    except InvalidPageCountError as e:
-        logger.error(f"Invalid page count for {file_path.name}: {e}")
-        # Clean up temp file
-        if tmp_path and tmp_path.exists():
-            tmp_path.unlink()
-        safe_move(file_path, failed_dir)
-        cleanup_ready_file(file_path)
     except DuplexError as e:
-        logger.error(f"Duplex error for {file_path.name}: {e}")
-        # Clean up temp file
-        if tmp_path and tmp_path.exists():
-            tmp_path.unlink()
-        safe_move(file_path, failed_dir)
-        cleanup_ready_file(file_path)
+        logger.error(f"Failed to process {file_path.name}: {e}")
+        _quarantine(file_path, failed_dir, tmp_path)
     except Exception as e:
         logger.exception(f"Unexpected error processing {file_path.name}: {e}")
-        # Clean up temp file
-        if tmp_path and tmp_path.exists():
-            tmp_path.unlink()
-        safe_move(file_path, failed_dir)
-        cleanup_ready_file(file_path)
+        _quarantine(file_path, failed_dir, tmp_path)
 
 
 @click.group()
@@ -248,40 +229,39 @@ def interleave(
         sys.exit(1)
 
 
+@dataclass(frozen=True)
+class WatchConfig:
+    """Settings of the `watch` command, from the environment and CLI overrides."""
+
+    scan_pattern: str
+    stability_seconds: float
+    require_ready_file: bool
+    reverse_backs: bool
+    insert_blank_lastback: bool
+    output_suffix: str
+
+
 def load_watch_config(
     pattern: str | None,
     stability_seconds: float | None,
     require_ready_file: bool | None,
-) -> dict:
-    """
-    Load watch configuration from environment with CLI overrides.
-
-    Args:
-        pattern: CLI pattern override (or None to use env var)
-        stability_seconds: CLI stability override (or None to use env var)
-        require_ready_file: CLI ready file override (or None to use env var)
-
-    Returns:
-        Dictionary with all configuration values
-    """
-    scan_pattern = pattern or os.getenv("SCAN_GLOB", "*.pdf")
-    stability_seconds_val = stability_seconds or float(os.getenv("FILE_STABILITY_SECONDS", "5.0"))
-
+) -> WatchConfig:
+    """Load the watch configuration from the environment; a CLI value that isn't None wins."""
+    if pattern is None:
+        pattern = os.getenv("SCAN_GLOB", "*.pdf")
+    if stability_seconds is None:
+        stability_seconds = float(os.getenv("FILE_STABILITY_SECONDS", "5.0"))
     if require_ready_file is None:
         require_ready_file = str_to_bool(os.getenv("REQUIRE_READY_FILE", "false"))
 
-    reverse_backs = str_to_bool(os.getenv("REVERSE_BACKS", "true"))
-    insert_blank_lastback = str_to_bool(os.getenv("INSERT_BLANK_LASTBACK", "false"))
-    output_suffix = os.getenv("OUTPUT_SUFFIX", ".duplex")
-
-    return {
-        "scan_pattern": scan_pattern,
-        "stability_seconds": stability_seconds_val,
-        "require_ready_file": require_ready_file,
-        "reverse_backs": reverse_backs,
-        "insert_blank_lastback": insert_blank_lastback,
-        "output_suffix": output_suffix,
-    }
+    return WatchConfig(
+        scan_pattern=pattern,
+        stability_seconds=stability_seconds,
+        require_ready_file=require_ready_file,
+        reverse_backs=str_to_bool(os.getenv("REVERSE_BACKS", "true")),
+        insert_blank_lastback=str_to_bool(os.getenv("INSERT_BLANK_LASTBACK", "false")),
+        output_suffix=os.getenv("OUTPUT_SUFFIX", ".duplex"),
+    )
 
 
 def log_watch_config(
@@ -289,7 +269,7 @@ def log_watch_config(
     output_dir: Path,
     archive_dir: Path,
     failed_dir: Path,
-    config: dict,
+    config: WatchConfig,
 ) -> None:
     """
     Log the watch configuration for user visibility.
@@ -299,19 +279,19 @@ def log_watch_config(
         output_dir: Output directory path
         archive_dir: Archive directory path
         failed_dir: Failed directory path
-        config: Configuration dictionary from load_watch_config
+        config: Configuration from load_watch_config
     """
     logger.info("=== Duplexer Configuration ===")
     logger.info(f"Input directory: {input_dir}")
     logger.info(f"Output directory: {output_dir}")
     logger.info(f"Archive directory: {archive_dir}")
     logger.info(f"Failed directory: {failed_dir}")
-    logger.info(f"Scan pattern: {config['scan_pattern']}")
-    logger.info(f"Stability seconds: {config['stability_seconds']}s")
-    logger.info(f"Require ready file: {config['require_ready_file']}")
-    logger.info(f"Reverse backs: {config['reverse_backs']}")
-    logger.info(f"Insert blank last back: {config['insert_blank_lastback']}")
-    logger.info(f"Output suffix: {config['output_suffix']}")
+    logger.info(f"Scan pattern: {config.scan_pattern}")
+    logger.info(f"Stability seconds: {config.stability_seconds}s")
+    logger.info(f"Require ready file: {config.require_ready_file}")
+    logger.info(f"Reverse backs: {config.reverse_backs}")
+    logger.info(f"Insert blank last back: {config.insert_blank_lastback}")
+    logger.info(f"Output suffix: {config.output_suffix}")
     logger.info("=" * 30)
 
 
@@ -424,18 +404,18 @@ def watch(
         output_dir=output_dir,
         archive_dir=archive_dir,
         failed_dir=failed_dir,
-        output_suffix=config["output_suffix"],
-        reverse_backs=config["reverse_backs"],
-        insert_blank_lastback=config["insert_blank_lastback"],
+        output_suffix=config.output_suffix,
+        reverse_backs=config.reverse_backs,
+        insert_blank_lastback=config.insert_blank_lastback,
     )
 
     # Create watcher
     watcher = FileWatcher(
         input_dir=input_dir,
         process_callback=process_file,
-        pattern=config["scan_pattern"],
-        stability_seconds=config["stability_seconds"],
-        require_ready_file=config["require_ready_file"],
+        pattern=config.scan_pattern,
+        stability_seconds=config.stability_seconds,
+        require_ready_file=config.require_ready_file,
     )
 
     if once:

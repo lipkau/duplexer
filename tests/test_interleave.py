@@ -6,9 +6,9 @@ import pytest
 from pypdf import PdfReader
 
 from duplexer.interleave import (
+    DuplexError,
     InvalidPageCountError,
     interleave_duplex,
-    validate_pdf,
 )
 
 
@@ -83,30 +83,35 @@ def test_interleave_odd_pages_without_blank(odd_page_pdf, tmp_path):
         )
 
 
-def test_validate_pdf_valid(sample_duplex_pdf):
-    """Test PDF validation with valid file."""
-    valid, error = validate_pdf(sample_duplex_pdf)
-    assert valid is True
-    assert error is None
+def test_interleave_nonexistent_input(tmp_path):
+    """A missing input is a DuplexError, not an unexpected error."""
+    with pytest.raises(DuplexError, match="Failed to read PDF"):
+        interleave_duplex(tmp_path / "doesnotexist.pdf", tmp_path / "output.pdf")
 
 
-def test_validate_pdf_nonexistent(tmp_path):
-    """Test PDF validation with nonexistent file."""
-    nonexistent = tmp_path / "doesnotexist.pdf"
-    valid, error = validate_pdf(nonexistent)
-    assert valid is False
-    assert error is not None
-    assert "Failed to read PDF" in error
-
-
-def test_validate_pdf_invalid_file(tmp_path):
-    """Test PDF validation with invalid file."""
+def test_interleave_invalid_input(tmp_path):
+    """A file that isn't a PDF is a DuplexError."""
     invalid = tmp_path / "notapdf.pdf"
     invalid.write_text("This is not a PDF")
 
-    valid, error = validate_pdf(invalid)
-    assert valid is False
-    assert error is not None
+    with pytest.raises(DuplexError, match="Failed to read PDF"):
+        interleave_duplex(invalid, tmp_path / "output.pdf")
+
+
+def test_interleave_broken_page_tree(broken_page_tree_pdf, tmp_path):
+    """pypdf reads the page tree lazily; a damaged one is still a DuplexError."""
+    with pytest.raises(DuplexError, match="Failed to read PDF"):
+        interleave_duplex(broken_page_tree_pdf, tmp_path / "output.pdf")
+
+
+def test_interleave_zero_pages(zero_page_pdf, tmp_path):
+    """A PDF without pages is rejected instead of producing an empty output."""
+    output = tmp_path / "output.pdf"
+
+    with pytest.raises(DuplexError, match="no pages"):
+        interleave_duplex(zero_page_pdf, output)
+
+    assert not output.exists()
 
 
 def test_interleave_preserves_page_size(sample_duplex_pdf, tmp_path):

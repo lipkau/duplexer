@@ -80,6 +80,18 @@ def test_interleave_command_verbose(sample_duplex_pdf, tmp_path):
     assert output.exists()
 
 
+def test_interleave_command_zero_pages(zero_page_pdf, tmp_path):
+    """A PDF without pages fails with exit code 1 and writes no output."""
+    runner = CliRunner()
+    output = tmp_path / "output.pdf"
+
+    result = runner.invoke(cli, ["interleave", str(zero_page_pdf), str(output)])
+
+    assert result.exit_code == 1
+    assert "Error: PDF has no pages" in result.output
+    assert not output.exists()
+
+
 def test_interleave_command_nonexistent_input(tmp_path):
     """Test interleave command with nonexistent input file."""
     runner = CliRunner()
