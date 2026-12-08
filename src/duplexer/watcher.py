@@ -340,8 +340,8 @@ class FileWatcher:
         """
         earlier = {file_path: read_file_state(file_path) for file_path in files}
         if files and not self.require_ready_file:
-            # Short sleeps, so a stop isn't held up for the whole interval. A negative or NaN
-            # interval, which the configuration accepts, waits not at all.
+            # Short sleeps, so a stop isn't held up for the whole interval. A negative interval,
+            # which the configuration accepts, waits not at all.
             deadline = time.monotonic() + self.stability_seconds
             while not self._stop_requested and (remaining := deadline - time.monotonic()) > 0:
                 time.sleep(min(remaining, 0.1))

@@ -1,6 +1,7 @@
 """Command-line interface for duplexer."""
 
 import logging
+import math
 import os
 import sys
 import tempfile
@@ -255,6 +256,13 @@ def load_watch_config(
         pattern = os.getenv("SCAN_GLOB", "*.pdf")
     if stability_seconds is None:
         stability_seconds = float(os.getenv("FILE_STABILITY_SECONDS", "5.0"))
+    if not math.isfinite(stability_seconds):
+        # The watcher waits this long and compares against it: NaN would skip the wait and
+        # infinity would never end it.
+        raise click.BadParameter(
+            f"must be a finite number of seconds, not {stability_seconds}",
+            param_hint="FILE_STABILITY_SECONDS or --stability-seconds",
+        )
     if require_ready_file is None:
         require_ready_file = str_to_bool(os.getenv("REQUIRE_READY_FILE", "false"))
 
