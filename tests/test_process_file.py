@@ -3,7 +3,7 @@
 from pathlib import Path
 
 import pytest
-from pypdf import PdfReader
+from pypdf import PdfReader, PdfWriter
 
 import duplexer.cli
 from conftest import create_test_pdf
@@ -373,6 +373,30 @@ def test_process_pdf_file_empty_pdf(temp_dirs):
     # No output created
     output_pdf = temp_dirs["completed"] / "empty.duplex.pdf"
     assert not output_pdf.exists()
+
+
+def test_process_pdf_file_quarantines_when_temp_cleanup_fails(temp_dirs, monkeypatch):
+    """A temporary output that can't be removed doesn't keep a failed input in ingest."""
+    input_pdf = temp_dirs["ingest"] / "empty.pdf"
+    ready_file = temp_dirs["ingest"] / "empty.pdf.ready"
+    with open(input_pdf, "wb") as f:
+        PdfWriter().write(f)
+    ready_file.touch()
+
+    real_unlink = Path.unlink
+
+    def failing_unlink(self, missing_ok=False):
+        if self.name.endswith(".pdf.part"):
+            raise PermissionError("Permission denied")
+        return real_unlink(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", failing_unlink)
+
+    _process(input_pdf, temp_dirs)
+
+    assert _pdfs(temp_dirs["failed"]) == ["empty.pdf"]
+    assert not input_pdf.exists()
+    assert not ready_file.exists()
 
 
 def test_process_pdf_file_completely_invalid_file(temp_dirs):

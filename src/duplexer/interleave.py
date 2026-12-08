@@ -63,7 +63,8 @@ def interleave_duplex(
         insert_blank_lastback: If True and page count is odd, insert a blank back page
 
     Raises:
-        DuplexError: If PDF cannot be processed
+        DuplexError: If the PDF is unreadable, encrypted or has no pages, or the output can't be
+            written
         InvalidPageCountError: If page count is odd and blank insertion is disabled
     """
     logger.info(f"Interleaving {input_path.name} -> {output_path.name}")
@@ -79,7 +80,13 @@ def interleave_duplex(
     if reader.is_encrypted:
         raise DuplexError("PDF is password-protected")
 
-    total_pages = len(reader.pages)
+    # pypdf reads the page tree lazily, so a damaged one only fails here.
+    try:
+        total_pages = len(reader.pages)
+    except Exception as e:
+        raise DuplexError(f"Failed to read PDF: {e}") from e
+    if total_pages == 0:
+        raise DuplexError("PDF has no pages")
     logger.debug(f"Total pages: {total_pages}")
 
     # Handle odd page count
@@ -139,29 +146,3 @@ def interleave_duplex(
         logger.info(f"Successfully wrote {len(writer.pages)} pages to {output_path.name}")
     except Exception as e:
         raise DuplexError(f"Failed to write output PDF: {e}") from e
-
-
-def validate_pdf(input_path: Path) -> tuple[bool, str | None]:
-    """
-    Validate that a file is a readable PDF.
-
-    Args:
-        input_path: Path to PDF file
-
-    Returns:
-        Tuple of (is_valid, error_message)
-
-    Example:
-        >>> valid, error = validate_pdf(Path("test.pdf"))
-        >>> if not valid:
-        ...     print(f"Invalid: {error}")
-    """
-    try:
-        reader = PdfReader(input_path)
-        if reader.is_encrypted:
-            return False, "PDF is password-protected"
-        if len(reader.pages) == 0:
-            return False, "PDF has no pages"
-        return True, None
-    except Exception as e:
-        return False, f"Failed to read PDF: {e}"

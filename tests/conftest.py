@@ -106,3 +106,26 @@ def even_no_reverse_pdf(tmp_path):
     pdf_path = tmp_path / "no_reverse.pdf"
     create_test_pdf(pdf_path, ["F1", "F2", "B1", "B2"])
     return pdf_path
+
+
+@pytest.fixture
+def zero_page_pdf(tmp_path):
+    """Create a valid PDF without pages."""
+    pdf_path = tmp_path / "zero_pages.pdf"
+    with open(pdf_path, "wb") as f:
+        PdfWriter().write(f)
+    return pdf_path
+
+
+@pytest.fixture
+def broken_page_tree_pdf(tmp_path):
+    """Create a PDF that opens, but whose page tree is not a dictionary."""
+    from pypdf.generic import NameObject, NumberObject
+
+    writer = PdfWriter()
+    writer.add_blank_page(width=letter[0], height=letter[1])
+    writer._root_object[NameObject("/Pages")] = NumberObject(5)
+    pdf_path = tmp_path / "broken_page_tree.pdf"
+    with open(pdf_path, "wb") as f:
+        writer.write(f)
+    return pdf_path

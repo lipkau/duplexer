@@ -6,6 +6,7 @@ from unittest.mock import patch
 import pytest
 
 from duplexer.cli import (
+    WatchConfig,
     create_process_callback,
     load_watch_config,
     log_watch_config,
@@ -47,12 +48,12 @@ class TestLoadWatchConfig:
         with patch.dict(os.environ, {}, clear=True):
             config = load_watch_config(None, None, None)
 
-            assert config["scan_pattern"] == "*.pdf"
-            assert config["stability_seconds"] == 5.0
-            assert config["require_ready_file"] is False
-            assert config["reverse_backs"] is True
-            assert config["insert_blank_lastback"] is False
-            assert config["output_suffix"] == ".duplex"
+            assert config.scan_pattern == "*.pdf"
+            assert config.stability_seconds == 5.0
+            assert config.require_ready_file is False
+            assert config.reverse_backs is True
+            assert config.insert_blank_lastback is False
+            assert config.output_suffix == ".duplex"
 
     def test_cli_overrides(self):
         """Test CLI arguments override environment variables."""
@@ -71,9 +72,16 @@ class TestLoadWatchConfig:
             )
 
             # CLI overrides should take precedence
-            assert config["scan_pattern"] == "scan_*.pdf"
-            assert config["stability_seconds"] == 3.0
-            assert config["require_ready_file"] is False
+            assert config.scan_pattern == "scan_*.pdf"
+            assert config.stability_seconds == 3.0
+            assert config.require_ready_file is False
+
+    def test_cli_zero_stability_overrides_env(self):
+        """An explicit --stability-seconds 0 is a value, not a missing override."""
+        with patch.dict(os.environ, {"FILE_STABILITY_SECONDS": "10.0"}):
+            config = load_watch_config(None, 0.0, None)
+
+        assert config.stability_seconds == 0.0
 
     def test_env_var_config(self):
         """Test loading config from environment variables."""
@@ -90,12 +98,12 @@ class TestLoadWatchConfig:
         ):
             config = load_watch_config(None, None, None)
 
-            assert config["scan_pattern"] == "document_*.pdf"
-            assert config["stability_seconds"] == 15.5
-            assert config["require_ready_file"] is True
-            assert config["reverse_backs"] is False
-            assert config["insert_blank_lastback"] is True
-            assert config["output_suffix"] == ".processed"
+            assert config.scan_pattern == "document_*.pdf"
+            assert config.stability_seconds == 15.5
+            assert config.require_ready_file is True
+            assert config.reverse_backs is False
+            assert config.insert_blank_lastback is True
+            assert config.output_suffix == ".processed"
 
 
 class TestLogWatchConfig:
@@ -107,14 +115,14 @@ class TestLogWatchConfig:
 
         caplog.set_level(logging.INFO)
 
-        config = {
-            "scan_pattern": "*.pdf",
-            "stability_seconds": 5.0,
-            "require_ready_file": False,
-            "reverse_backs": True,
-            "insert_blank_lastback": False,
-            "output_suffix": ".duplex",
-        }
+        config = WatchConfig(
+            scan_pattern="*.pdf",
+            stability_seconds=5.0,
+            require_ready_file=False,
+            reverse_backs=True,
+            insert_blank_lastback=False,
+            output_suffix=".duplex",
+        )
 
         log_watch_config(
             input_dir=tmp_path / "input",
