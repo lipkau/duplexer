@@ -1,10 +1,15 @@
 """Tests for I/O utilities."""
 
 import os
+import threading
 import time
 from dataclasses import replace
 from pathlib import Path
 
+import pytest
+
+import duplexer.io_utils
+from duplexer.cli import _publish
 from duplexer.io_utils import (
     cleanup_ready_file,
     ensure_dir,
@@ -122,6 +127,86 @@ def test_safe_move(tmp_path):
     assert moved_path_conflict == dest_dir / "move_me_1.txt"
     assert not source_file.exists()
     assert moved_path_conflict.exists()
+
+
+@pytest.mark.parametrize(
+    "move",
+    [
+        pytest.param(
+            lambda source, dest_dir: _publish(source, dest_dir / "scan.pdf"), id="publish"
+        ),
+        pytest.param(safe_move, id="archive"),
+    ],
+)
+def test_two_moves_to_the_same_name_at_the_same_time_keep_both_files(tmp_path, monkeypatch, move):
+    """Two scans moved to `scan.pdf` together, with `scan.pdf` already taken, must not both pick `scan_1.pdf`."""
+    dest_dir = tmp_path / "dest"
+    dest_dir.mkdir()
+    (dest_dir / "scan.pdf").write_text("earlier")
+    first, second = tmp_path / "first" / "scan.pdf", tmp_path / "second" / "scan.pdf"
+    for source in (first, second):
+        source.parent.mkdir()
+        source.write_text(source.parent.name)
+
+    # Hold the first move after it has chosen its name, until the second is choosing its own.
+    first_is_moving, release_first = threading.Event(), threading.Event()
+    second_is_choosing = threading.Event()
+
+    def held_if_first(real_move):
+        def move_file(self, target):
+            if self == first:
+                first_is_moving.set()
+                if not release_first.wait(5):
+                    raise TimeoutError("the second move never got to choose a name")
+            return real_move(self, target)
+
+        return move_file
+
+    real_exists = Path.exists
+
+    def exists(self, *args, **kwargs):
+        taken = real_exists(self, *args, **kwargs)
+        if first_is_moving.is_set() and self.parent == dest_dir and not taken:
+            second_is_choosing.set()  # It has found a free name and will move there next.
+        return taken
+
+    class SignallingLock:
+        """The move lock, saying when the second move starts waiting for it."""
+
+        def __init__(self, lock):
+            self.lock = lock
+
+        def __enter__(self):
+            if first_is_moving.is_set():
+                second_is_choosing.set()
+            return self.lock.__enter__()
+
+        def __exit__(self, *exc):
+            return self.lock.__exit__(*exc)
+
+    monkeypatch.setattr(Path, "rename", held_if_first(Path.rename))
+    monkeypatch.setattr(Path, "replace", held_if_first(Path.replace))
+    monkeypatch.setattr(Path, "exists", exists)
+    monkeypatch.setattr(
+        duplexer.io_utils, "_move_lock", SignallingLock(duplexer.io_utils._move_lock)
+    )
+
+    # Daemon threads, so a move that never finishes fails the test instead of hanging pytest.
+    first_move = threading.Thread(target=move, args=(first, dest_dir), daemon=True)
+    first_move.start()
+    assert first_is_moving.wait(5)
+    second_move = threading.Thread(target=move, args=(second, dest_dir), daemon=True)
+    try:
+        second_move.start()
+        assert second_is_choosing.wait(5)
+    finally:
+        release_first.set()
+    first_move.join(5)
+    second_move.join(5)
+
+    assert not first_move.is_alive()
+    assert not second_move.is_alive()
+    assert sorted(f.read_text() for f in dest_dir.iterdir()) == ["earlier", "first", "second"]
 
 
 def test_get_output_path():

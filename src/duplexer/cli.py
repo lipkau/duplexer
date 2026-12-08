@@ -15,8 +15,8 @@ from duplexer.interleave import DuplexError, InvalidPageCountError, interleave_d
 from duplexer.io_utils import (
     cleanup_ready_file,
     ensure_dir,
-    free_path,
     get_output_path,
+    move_to_free_path,
     read_publish_record,
     remove_publish_record,
     safe_move,
@@ -54,9 +54,7 @@ def _publish(tmp_path: Path, output_path: Path) -> Path:
     """Move a finished output into place and return where it landed."""
     # A rescan that reuses a filename must not replace an earlier output the consumer hasn't
     # taken yet.
-    destination = free_path(output_path)
-    tmp_path.replace(destination)
-    return destination
+    return move_to_free_path(tmp_path, output_path)
 
 
 def _archive_original(file_path: Path, archive_dir: Path) -> None:

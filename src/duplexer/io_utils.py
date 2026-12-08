@@ -2,6 +2,7 @@
 
 import json
 import logging
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -126,6 +127,20 @@ def free_path(path: Path) -> Path:
     return candidate
 
 
+# Scans are processed in parallel, one watcher thread each. Two moves that choose a free name at the
+# same time can choose the same one, and the second then replaces the first, so choosing and moving
+# happen under one lock. A lock in this process is enough: nothing else writes to these directories.
+_move_lock = threading.Lock()
+
+
+def move_to_free_path(source: Path, dest: Path) -> Path:
+    """Move `source` to `free_path(dest)` and return where it landed."""
+    with _move_lock:
+        destination = free_path(dest)
+        source.replace(destination)
+    return destination
+
+
 # A publish record says that an input's output is about to be published, or was. It is written
 # before the output is moved into place and removed once the input is archived, so a run cut short
 # between those steps is finished on the next attempt instead of skipped or done again: if the
@@ -197,12 +212,8 @@ def safe_move(source: Path, dest_dir: Path) -> Path | None:
         Final destination path, or None if move failed
     """
     ensure_dir(dest_dir)
-    dest = free_path(dest_dir / source.name)
-    if dest.name != source.name:
-        logger.debug(f"Destination exists, using: {dest.name}")
-
     try:
-        source.rename(dest)
+        dest = move_to_free_path(source, dest_dir / source.name)
         logger.info(f"Moved {source.name} -> {dest}")
         return dest
     except Exception as e:
