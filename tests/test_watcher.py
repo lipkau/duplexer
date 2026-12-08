@@ -5,6 +5,8 @@ import time
 from pathlib import Path
 from threading import Thread
 
+from watchdog.events import FileMovedEvent
+
 from conftest import create_test_pdf
 from duplexer.io_utils import is_file_stable
 from duplexer.watcher import FileWatcher, ProcessingHandler
@@ -569,3 +571,19 @@ def test_handler_checks_again_when_file_is_not_stable_yet(tmp_path):
 
     time.sleep(0.8)
     assert processed == ["test.pdf"]
+
+
+def test_handler_ignores_pdf_moved_into_a_subfolder(temp_dirs):
+    """Test that archiving a scan doesn't queue it again; macOS reports such moves to the handler."""
+    archived = temp_dirs["archive"] / "scan.pdf"
+    create_test_pdf(archived, ["F1", "B1"])
+    handler = ProcessingHandler(
+        pattern="*.pdf",
+        process_callback=lambda path: None,
+        require_ready_file=False,
+        stability_seconds=0.3,
+    )
+
+    handler.on_moved(FileMovedEvent(str(temp_dirs["ingest"] / "scan.pdf"), str(archived)))
+
+    assert handler.pending_files == {}

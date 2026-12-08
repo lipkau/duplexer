@@ -121,13 +121,16 @@ def test_live_watching_processes_file_renamed_inside_ingest(temp_dirs):
     watcher_thread.start()
     time.sleep(0.5)
 
-    partial = temp_dirs["ingest"] / "x.pdf.part"
-    create_test_pdf(partial, ["F1", "B1"])
-    time.sleep(0.5)  # Let the .part file's events pass, so only the rename can trigger the PDF
-    partial.rename(temp_dirs["ingest"] / "x.pdf")
+    try:
+        partial = temp_dirs["ingest"] / "x.pdf.part"
+        create_test_pdf(partial, ["F1", "B1"])
+        time.sleep(0.5)  # Let the .part file's events pass, so only the rename can trigger the PDF
+        partial.rename(temp_dirs["ingest"] / "x.pdf")
 
-    _wait_for(lambda: processed)
-    watcher.stop()
+        _wait_for(lambda: processed)
+    finally:
+        watcher.stop()
+        watcher_thread.join(timeout=5)
 
     assert processed == ["x.pdf"]
 
@@ -149,15 +152,18 @@ def test_live_watching_processes_pdf_when_ready_file_is_renamed_into_place(temp_
     watcher_thread.start()
     time.sleep(0.5)
 
-    shutil.copy(source_pdf, temp_dirs["ingest"] / "scan.pdf")
-    marker = temp_dirs["ingest"] / "scan.pdf.ready.tmp"
-    marker.touch()
-    time.sleep(0.8)  # The PDF's check runs and finds no .ready file
-    assert processed == []
+    try:
+        shutil.copy(source_pdf, temp_dirs["ingest"] / "scan.pdf")
+        marker = temp_dirs["ingest"] / "scan.pdf.ready.tmp"
+        marker.touch()
+        time.sleep(0.8)  # The PDF's check runs and finds no .ready file
+        assert processed == []
 
-    marker.rename(temp_dirs["ingest"] / "scan.pdf.ready")
+        marker.rename(temp_dirs["ingest"] / "scan.pdf.ready")
 
-    _wait_for(lambda: processed)
-    watcher.stop()
+        _wait_for(lambda: processed)
+    finally:
+        watcher.stop()
+        watcher_thread.join(timeout=5)
 
     assert processed == ["scan.pdf"]

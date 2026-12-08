@@ -97,8 +97,13 @@ class ProcessingHandler(FileSystemEventHandler):
         if event.is_directory:
             return
 
-        file_path = Path(str(event.dest_path))  # Ensure string conversion from bytes
-        logger.debug(f"File moved event: {event.src_path} -> {file_path}")
+        source = Path(str(event.src_path))  # Ensure string conversion from bytes
+        file_path = Path(str(event.dest_path))
+        logger.debug(f"File moved event: {source} -> {file_path}")
+        if file_path.parent != source.parent:
+            # macOS FSEvents also reports a move into a subfolder, such as the archive of a
+            # processed scan. Queuing it would process the scan a second time.
+            return
         self._mark_pending(file_path)
 
     def _mark_pending(self, file_path: Path) -> None:
