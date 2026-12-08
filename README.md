@@ -129,4 +129,4 @@ it is done. `/tmp` must be writable; with `read_only: true`, mount a `tmpfs` the
 
 ## Integration with paperless-ngx
 
-See [`docker-compose.examples.md`](docker-compose.examples.md) for Docker Compose setup with paperless-ngx.
+See [`docker-compose.examples.md`](docker-compose.examples.md) for adding Duplexer to a paperless-ngx Compose project.
