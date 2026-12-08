@@ -162,9 +162,11 @@ class ProcessingHandler(FileSystemEventHandler):
         from duplexer.io_utils import is_file_ready
 
         with self.pending_lock:
-            # Remove from pending
-            if file_path in self.pending_files:
-                del self.pending_files[file_path]
+            # Remove from pending. A timer still waiting means this check was called directly, so
+            # the timer's check would only repeat it.
+            timer = self.pending_files.pop(file_path, None)
+            if timer is not None:
+                timer.cancel()
 
             # Skip if already processed
             if file_path in self.processed_files:
@@ -247,9 +249,21 @@ class FileWatcher:
         logger.info(f"Received signal {signum}, shutting down...")
         self.stop()
 
+    def _matching_files(self) -> list[Path]:
+        """Return the regular files in the input directory that match the pattern, by name."""
+        files = [
+            file_path
+            for file_path in sorted(self.input_dir.glob(self.pattern))
+            if file_path.is_file() and not file_path.name.endswith(".ready")
+        ]
+        logger.debug(f"Scanning {self.input_dir}, found {len(files)} matching files")
+        return files
+
     def scan_once(self) -> int:
         """
         Scan directory once and process all ready files.
+
+        A file that isn't ready yet is skipped; the next scan checks it again.
 
         Returns:
             Number of files processed
@@ -257,15 +271,9 @@ class FileWatcher:
         from duplexer.io_utils import is_file_ready
 
         processed_count = 0
-        files = sorted(self.input_dir.glob(self.pattern))
 
-        logger.debug(f"Scanning {self.input_dir}, found {len(files)} matching files")
-
-        for file_path in files:
+        for file_path in self._matching_files():
             if file_path in self.processed_files:
-                continue
-
-            if file_path.name.endswith(".ready"):
                 continue
 
             if is_file_ready(file_path, self.require_ready_file, self.stability_seconds):
@@ -313,6 +321,17 @@ class FileWatcher:
         self.observer.start()
 
         try:
+            # Files that were waiting before the observer started send no event. Check them only
+            # now, so one that settles after this check is still caught: either its next event
+            # arrives, or the handler schedules the next check itself.
+            existing = self._matching_files()
+            if existing:
+                logger.info(f"Checking {len(existing)} existing file(s)")
+            for file_path in existing:
+                if not self.running:
+                    break
+                handler._check_file_ready(file_path)
+
             while self.running:
                 time.sleep(1)
         except KeyboardInterrupt:
@@ -328,13 +347,9 @@ class FileWatcher:
         """
         Start watching directory continuously.
 
-        Uses watchdog if available and not disabled, otherwise falls back to polling.
+        Uses watchdog if available and not disabled, otherwise falls back to polling. Either
+        way, files already in the directory are processed once they are ready.
         """
-        # Do an initial scan to catch any existing files
-        initial_count = self.scan_once()
-        if initial_count > 0:
-            logger.info(f"Processed {initial_count} existing file(s)")
-
         if self.use_polling:
             self.watch_polling()
         else:

@@ -1,5 +1,6 @@
 """Tests for directory watcher and file processing integration."""
 
+import os
 import shutil
 import time
 from pathlib import Path
@@ -686,3 +687,45 @@ def test_handler_processes_a_reused_name_after_a_stuck_file_was_deleted(temp_dir
     time.sleep(0.5)
 
     assert processed == ["scan.pdf", "scan.pdf"]
+
+
+def test_watcher_processes_a_file_that_settles_after_startup(temp_dirs):
+    """Test that a file still being written at startup is processed without a further event."""
+    scan = temp_dirs["ingest"] / "scan.pdf"
+    create_test_pdf(scan, ["F1", "B1"])  # its events happen before the watcher starts
+
+    processed: list[str] = []
+    watcher = FileWatcher(
+        input_dir=temp_dirs["ingest"],
+        process_callback=lambda path: processed.append(path.name),
+        pattern="*.pdf",
+        stability_seconds=0.3,
+        use_polling=False,
+    )
+    watcher_thread = Thread(target=watcher.watch, daemon=True)
+    watcher_thread.start()
+    time.sleep(1.5)
+    watcher.stop()
+    watcher_thread.join(timeout=3.0)
+
+    assert processed == ["scan.pdf"]
+
+
+def test_watcher_leaves_a_directory_matching_the_pattern_alone(temp_dirs):
+    """Test that a directory named like a PDF isn't processed."""
+    folder = temp_dirs["ingest"] / "folder.pdf"
+    folder.mkdir()
+    create_test_pdf(folder / "inside.pdf", ["F1", "B1"])
+    an_hour_ago = time.time() - 3600
+    os.utime(folder, (an_hour_ago, an_hour_ago))  # stable, if it were a file
+
+    processed: list[str] = []
+    watcher = FileWatcher(
+        input_dir=temp_dirs["ingest"],
+        process_callback=lambda path: processed.append(path.name),
+        pattern="*.pdf",
+        stability_seconds=0.05,
+    )
+
+    assert watcher.scan_once() == 0
+    assert processed == []
