@@ -4,15 +4,16 @@ import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from threading import Thread
+from threading import Event, Thread
 
 import pytest
 from pypdf import PdfReader, PdfWriter
 from reportlab.lib.pagesizes import letter
 from reportlab.pdfgen import canvas
+from watchdog.events import FileSystemEvent
 
 import duplexer.io_utils
-from duplexer.watcher import FileWatcher, ProcessingHandler, _is_watching
+from duplexer.watcher import FileWatcher, ProcessingHandler
 
 
 def wait_until(condition: Callable[[], object], timeout: float = 5.0) -> bool:
@@ -32,24 +33,52 @@ def wait_until(condition: Callable[[], object], timeout: float = 5.0) -> bool:
 
 @contextmanager
 def watching(watcher: FileWatcher) -> Iterator[Thread]:
-    """Run `watcher.watch()` on a thread, from when its observer delivers events until the end."""
+    """Run `watcher.watch()` on a thread, from when it has listed the files waiting at startup.
+
+    From then on, a file the test creates reaches the watcher only through the observer's events,
+    which the observer delivers from before that list.
+    """
+    listed = Event()
+    list_files = watcher._matching_files
+
+    def matching_files() -> list[Path]:
+        files = list_files()
+        listed.set()
+        return files
+
+    watcher._matching_files = matching_files
     thread = Thread(target=watcher.watch, daemon=True)
     thread.start()
     try:
-        # The observer installs its inotify watch before its thread starts, so from here on every
-        # file the test creates sends events.
-        assert wait_until(lambda: watcher.observer is not None and _is_watching(watcher.observer))
+        assert listed.wait(timeout=5)
         yield thread
     finally:
         watcher.stop()
         thread.join(timeout=5)
 
 
-def touch_and_wait_for_its_event(handler: ProcessingHandler, path: Path) -> None:
-    """Touch `path`, then wait until the handler has rescheduled the file's check for it."""
-    before = handler.pending_files.get(path)
+def record_handled_events(handler: ProcessingHandler) -> list[tuple[str, Path]]:
+    """Record each event `handler` has finished handling, as (event type, path), in order."""
+    handled: list[tuple[str, Path]] = []
+    dispatch = handler.dispatch
+
+    def record(event: FileSystemEvent) -> None:
+        dispatch(event)
+        handled.append((event.event_type, Path(str(event.src_path))))
+
+    handler.dispatch = record
+    return handled
+
+
+def touch_and_wait_until_handled(path: Path, handled: list[tuple[str, Path]]) -> None:
+    """Touch `path`, then wait until its handler has handled the event the touch sends.
+
+    No other change to `path` may still be on its way to the handler, or its event could be taken
+    for the touch's.
+    """
+    seen = handled.count(("attrib", path))
     path.touch()
-    assert wait_until(lambda: handler.pending_files.get(path) not in (None, before))
+    assert wait_until(lambda: handled.count(("attrib", path)) > seen)
 
 
 @pytest.fixture

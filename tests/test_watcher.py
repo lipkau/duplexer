@@ -11,7 +11,13 @@ from threading import Event, Thread
 import pytest
 from watchdog.events import FileMovedEvent
 
-from conftest import create_test_pdf, touch_and_wait_for_its_event, wait_until, watching
+from conftest import (
+    create_test_pdf,
+    record_handled_events,
+    touch_and_wait_until_handled,
+    wait_until,
+    watching,
+)
 from duplexer.watcher import FileWatcher, ProcessingHandler, _is_watching
 
 
@@ -399,14 +405,11 @@ def test_watcher_processes_multiple_files_in_sequence(temp_dirs, tmp_path):
     assert processed == ["file1.pdf", "file2.pdf", "file3.pdf"]
 
 
-def test_watcher_handles_rapid_file_modifications(temp_dirs, tmp_path):
+def test_watcher_handles_rapid_file_modifications(temp_dirs, readiness_checks):
     """Test that multiple modifications to same file don't cause duplicate processing.
 
     This tests the timer cancellation logic when a file is modified multiple times.
     """
-    source_pdf = tmp_path / "source.pdf"
-    create_test_pdf(source_pdf, ["F1", "B1"])
-
     processed = []
 
     def callback(path: Path):
@@ -422,20 +425,23 @@ def test_watcher_handles_rapid_file_modifications(temp_dirs, tmp_path):
     with watching(watcher):
         handler = watcher.handler
         assert handler is not None
+        handled = record_handled_events(handler)
         dest_pdf = temp_dirs["ingest"] / "modified.pdf"
 
         # Rapidly modify the file multiple times
-        shutil.copy(source_pdf, dest_pdf)
-        assert wait_until(lambda: dest_pdf in handler.pending_files)
+        create_test_pdf(dest_pdf, ["F1", "B1"])
+        # Its close comes last, so no event of the write is still on its way after it.
+        assert wait_until(lambda: ("closed", dest_pdf) in handled)
         for _ in range(3):
-            touch_and_wait_for_its_event(handler, dest_pdf)
+            touch_and_wait_until_handled(dest_pdf, handled)
 
         assert wait_until(lambda: processed)
-        # With no check left pending, nothing else can process the file.
         assert wait_until(lambda: not handler.pending_files)
 
     # Should only be processed once despite multiple modifications
     assert processed == ["modified.pdf"]
+    # Each event replaced the file's check. One left running would have checked the file as well.
+    assert readiness_checks == [("modified.pdf", True)]
 
 
 def test_watcher_signal_handler_registration(temp_dirs):

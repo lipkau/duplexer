@@ -3,7 +3,13 @@
 import shutil
 from pathlib import Path
 
-from conftest import create_test_pdf, touch_and_wait_for_its_event, wait_until, watching
+from conftest import (
+    create_test_pdf,
+    record_handled_events,
+    touch_and_wait_until_handled,
+    wait_until,
+    watching,
+)
 from duplexer.watcher import FileWatcher
 
 
@@ -41,7 +47,7 @@ def test_live_file_watching(temp_dirs, tmp_path):
     assert processed == ["test.pdf"]
 
 
-def test_live_file_watching_with_modification(temp_dirs, tmp_path):
+def test_live_file_watching_with_modification(temp_dirs, readiness_checks):
     """Test that watcher processes file after it becomes stable."""
     processed = []
 
@@ -58,20 +64,23 @@ def test_live_file_watching_with_modification(temp_dirs, tmp_path):
     with watching(watcher):
         handler = watcher.handler
         assert handler is not None
+        handled = record_handled_events(handler)
 
         # Create a file and keep modifying it, each time once the watcher has seen the change
         test_file = temp_dirs["ingest"] / "growing.pdf"
         create_test_pdf(test_file, ["F1", "B1"])
-        assert wait_until(lambda: test_file in handler.pending_files)
+        # Its close comes last, so no event of the write is still on its way after it.
+        assert wait_until(lambda: ("closed", test_file) in handled)
         for _i in range(3):
-            touch_and_wait_for_its_event(handler, test_file)
+            touch_and_wait_until_handled(test_file, handled)
 
         assert wait_until(lambda: processed)
-        # With no check left pending, nothing else can process the file.
         assert wait_until(lambda: not handler.pending_files)
 
     # Should be processed exactly once after becoming stable
     assert processed == ["growing.pdf"]
+    # Each event replaced the file's check. One left running would have checked the file as well.
+    assert readiness_checks == [("growing.pdf", True)]
 
 
 def test_live_watching_processes_file_renamed_inside_ingest(temp_dirs):
