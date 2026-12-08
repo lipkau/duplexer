@@ -42,9 +42,8 @@ uv pip compile --universal --generate-hashes --python-version=3.15 --output-file
 
 Keep the command as written: Renovate reruns it from the lock file's header to update the lock,
 and accepts only some options, each with `=` before its value. Change `--python-version` when the
-base image moves to another Python release. Like Renovate, take only releases at least three days
-old: set `UV_EXCLUDE_NEWER` to a time three days ago. An environment variable stays out of the
-header.
+base image moves to another Python release. `[tool.uv.pip]` in `pyproject.toml` keeps releases
+younger than three days out of the lock, for you and for Renovate.
 
 ## Version
 
