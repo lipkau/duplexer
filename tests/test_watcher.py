@@ -818,28 +818,26 @@ def _wait_until(condition, timeout: float = 3.0) -> bool:
     return False
 
 
-def test_watch_returns_after_the_running_file_and_starts_no_other(temp_dirs):
-    """Test that a stop lets the file being processed finish, and starts no other file."""
+def test_watch_returns_after_the_running_file(temp_dirs):
+    """Test that a stop lets the file being processed finish before `watch()` returns."""
     from threading import Event
 
     first = temp_dirs["ingest"] / "first.pdf"
-    second = temp_dirs["ingest"] / "second.pdf"
     started = Event()
     release = Event()
     events: list[str] = []
 
     def callback(path: Path):
         events.append(f"start {path.name}")
-        if path == first:
-            started.set()
-            release.wait(timeout=30)
+        started.set()
+        release.wait(timeout=30)
         events.append(f"end {path.name}")
 
     watcher = FileWatcher(
         input_dir=temp_dirs["ingest"],
         process_callback=callback,
         pattern="*.pdf",
-        stability_seconds=1.0,
+        stability_seconds=0.1,
         use_polling=False,
     )
 
@@ -854,10 +852,8 @@ def test_watch_returns_after_the_running_file_and_starts_no_other(temp_dirs):
         create_test_pdf(first, ["F1", "B1"])
         assert started.wait(timeout=10)
 
-        create_test_pdf(second, ["F1", "B1"])
-        time.sleep(0.1)  # its event arrives; its check is due a second after it was written
         watcher.stop()
-        time.sleep(1.5)  # past that check, and past the watch loop's next wake-up
+        time.sleep(1.5)  # past the watch loop's next wake-up
         assert watcher_thread.is_alive()
     finally:
         release.set()
@@ -892,6 +888,30 @@ def test_watcher_stop_lets_no_check_start_a_file(temp_dirs):
     assert processed == []
 
 
+def test_handler_starts_no_file_when_stopped_during_its_readiness_check(temp_dirs, monkeypatch):
+    """Test that a stop signal arriving while a file's readiness is checked keeps it unprocessed."""
+    import duplexer.io_utils
+
+    scan = temp_dirs["ingest"] / "scan.pdf"
+    create_test_pdf(scan, ["F1", "B1"])
+    processed: list[str] = []
+    handler = ProcessingHandler(
+        pattern="*.pdf",
+        process_callback=lambda path: processed.append(path.name),
+        require_ready_file=False,
+        stability_seconds=0.05,
+    )
+
+    def is_file_ready(*args) -> bool:
+        handler.stop_new_checks()  # as the signal handler, run by the thread doing this check
+        return True
+
+    monkeypatch.setattr(duplexer.io_utils, "is_file_ready", is_file_ready)
+    handler._check_file_ready(scan)
+
+    assert processed == []
+
+
 def test_handler_shutdown_waits_for_the_running_file_and_cancels_pending_checks(temp_dirs):
     """Test that shutdown waits for the file being processed and cancels checks not yet due."""
     from threading import Event
@@ -916,7 +936,7 @@ def test_handler_shutdown_waits_for_the_running_file_and_cancels_pending_checks(
         pattern="*.pdf",
         process_callback=callback,
         require_ready_file=False,
-        stability_seconds=5.0,
+        stability_seconds=30.0,
     )
     Thread(target=handler._check_file_ready, args=(first,), daemon=True).start()
     assert started.wait(timeout=10)
@@ -926,7 +946,7 @@ def test_handler_shutdown_waits_for_the_running_file_and_cancels_pending_checks(
     stopper = Thread(target=handler.shutdown, daemon=True)
     stopper.start()
     try:
-        assert _wait_until(lambda: not timer.is_alive(), timeout=2)  # well before it is due
+        assert _wait_until(lambda: not timer.is_alive(), timeout=10)  # well before it is due
         time.sleep(0.3)
         assert stopper.is_alive()
     finally:
