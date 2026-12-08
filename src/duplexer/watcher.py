@@ -15,6 +15,35 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+
+def _file_identity(file_path: Path) -> tuple[int, int, int] | None:
+    """Return what tells this file apart from a later one with the same name, or None if gone."""
+    try:
+        stat = file_path.stat()
+    except OSError:
+        return None
+    return (stat.st_ino, stat.st_size, stat.st_mtime_ns)
+
+
+def _forget_if_left(
+    file_path: Path, identity_before: tuple[int, int, int] | None, processed_files: set[Path]
+) -> bool:
+    """
+    Drop a processed path from `processed_files` once its file has left the input directory.
+
+    The path stays only while the same file is still in place, which happens when it could be
+    neither archived nor moved to failed. Otherwise the name is free for a later scan.
+
+    Returns:
+        True if a different file now has this name, so it needs a check of its own.
+    """
+    identity_after = _file_identity(file_path)
+    if identity_after is not None and identity_after == identity_before:
+        return False
+    processed_files.discard(file_path)
+    return identity_after is not None
+
+
 # Try to import watchdog, fall back to polling if unavailable
 try:
     from watchdog.events import FileSystemEvent, FileSystemEventHandler
@@ -143,10 +172,17 @@ class ProcessingHandler(FileSystemEventHandler):
             return
 
         # Process outside the lock
+        identity_before = _file_identity(file_path)
         try:
             self.process_callback(file_path)
         except Exception as e:
             logger.error(f"Failed to process {file_path.name}: {e}")
+
+        with self.pending_lock:
+            replaced = _forget_if_left(file_path, identity_before, self.processed_files)
+        if replaced:
+            # Events for this path were ignored during processing, so check the new file now.
+            self._mark_pending(file_path)
 
 
 class FileWatcher:
@@ -221,11 +257,14 @@ class FileWatcher:
 
             if is_file_ready(file_path, self.require_ready_file, self.stability_seconds):
                 self.processed_files.add(file_path)
+                identity_before = _file_identity(file_path)
                 try:
                     self.process_callback(file_path)
                     processed_count += 1
                 except Exception as e:
                     logger.error(f"Failed to process {file_path.name}: {e}")
+                # A new file with this name is picked up by the next scan.
+                _forget_if_left(file_path, identity_before, self.processed_files)
 
         return processed_count
 

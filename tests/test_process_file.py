@@ -1,7 +1,37 @@
 """Tests for process_pdf_file function."""
 
+from pathlib import Path
+
+import pytest
+from pypdf import PdfReader
+
+import duplexer.cli
 from conftest import create_test_pdf
 from duplexer.cli import process_pdf_file
+
+
+def _process(input_pdf: Path, temp_dirs: dict[str, Path]) -> None:
+    process_pdf_file(
+        file_path=input_pdf,
+        output_dir=temp_dirs["completed"],
+        archive_dir=temp_dirs["archive"],
+        failed_dir=temp_dirs["failed"],
+        output_suffix=".duplex",
+        reverse_backs=True,
+        insert_blank_lastback=False,
+    )
+
+
+def _page_count(pdf: Path) -> int:
+    return len(PdfReader(pdf).pages)
+
+
+def _pdfs(directory: Path) -> list[str]:
+    return sorted(p.name for p in directory.glob("*.pdf"))
+
+
+class _Killed(BaseException):
+    """Stands in for the process being killed: no handler in process_pdf_file catches it."""
 
 
 def test_process_pdf_file_success(temp_dirs):
@@ -102,74 +132,21 @@ def test_process_pdf_file_odd_pages_with_blank(temp_dirs):
     assert archived.exists()
 
 
-def test_process_pdf_file_already_processed(temp_dirs):
-    """Test skipping already processed files."""
-    # Create and process a file
+def test_process_pdf_file_keeps_existing_output(temp_dirs):
+    """An output the consumer hasn't taken yet is never replaced by a scan with the same name."""
+    existing_output = temp_dirs["completed"] / "test.duplex.pdf"
+    create_test_pdf(existing_output, ["EARLIER"])
+    existing_bytes = existing_output.read_bytes()
+
     input_pdf = temp_dirs["ingest"] / "test.pdf"
     create_test_pdf(input_pdf, ["F1", "B1"])
 
-    output_pdf = temp_dirs["completed"] / "test.duplex.pdf"
-    create_test_pdf(output_pdf, ["F1", "B1"])
+    _process(input_pdf, temp_dirs)
 
-    # Archive the original
-    archived = temp_dirs["archive"] / "test.pdf"
-    archived.parent.mkdir(parents=True, exist_ok=True)
-    input_pdf.rename(archived)
-
-    # Create new input with same name
-    input_pdf = temp_dirs["ingest"] / "test.pdf"
-    create_test_pdf(input_pdf, ["F1", "F2", "B2", "B1"])
-
-    # Should skip
-    process_pdf_file(
-        file_path=input_pdf,
-        output_dir=temp_dirs["completed"],
-        archive_dir=temp_dirs["archive"],
-        failed_dir=temp_dirs["failed"],
-        output_suffix=".duplex",
-        reverse_backs=True,
-        insert_blank_lastback=False,
-    )
-
-    # Original should still exist (skipped)
-    assert input_pdf.exists()
-
-
-def test_process_pdf_file_reprocess_when_input_newer(temp_dirs):
-    """Test reprocessing when input file is newer than output."""
-    import time
-
-    # Create and process a file first
-    input_pdf = temp_dirs["ingest"] / "test.pdf"
-    create_test_pdf(input_pdf, ["F1", "B1"])
-
-    output_pdf = temp_dirs["completed"] / "test.duplex.pdf"
-    create_test_pdf(output_pdf, ["F1", "B1"])
-
-    # Wait a moment to ensure timestamp difference
-    time.sleep(0.1)
-
-    # Update input file to have newer timestamp
-    input_pdf.touch()
-
-    # Should reprocess since input is newer
-    process_pdf_file(
-        file_path=input_pdf,
-        output_dir=temp_dirs["completed"],
-        archive_dir=temp_dirs["archive"],
-        failed_dir=temp_dirs["failed"],
-        output_suffix=".duplex",
-        reverse_backs=True,
-        insert_blank_lastback=False,
-    )
-
-    # Input should be archived (processed)
-    archived = temp_dirs["archive"] / "test.pdf"
-    assert archived.exists()
+    assert existing_output.read_bytes() == existing_bytes
+    assert _page_count(temp_dirs["completed"] / "test.duplex_1.pdf") == 2
+    assert (temp_dirs["archive"] / "test.pdf").exists()
     assert not input_pdf.exists()
-
-    # Output should still exist
-    assert output_pdf.exists()
 
 
 def test_process_pdf_file_with_ready_file(temp_dirs):
@@ -263,35 +240,6 @@ def test_process_pdf_file_failed_name_collision(temp_dirs):
     assert failed_second.exists()
     assert failed_second.read_text() == "also not a pdf"
     assert not input_pdf2.exists()
-
-
-def test_process_pdf_file_skips_if_already_archived(temp_dirs):
-    """Test that files are skipped if same name already in archive."""
-    # Create input file
-    input_pdf = temp_dirs["ingest"] / "already_done.pdf"
-    create_test_pdf(input_pdf, ["F1", "B1"])
-
-    # Simulate it's already been archived
-    archived = temp_dirs["archive"] / "already_done.pdf"
-    archived.parent.mkdir(parents=True, exist_ok=True)
-    create_test_pdf(archived, ["F1", "B1"])
-
-    process_pdf_file(
-        file_path=input_pdf,
-        output_dir=temp_dirs["completed"],
-        archive_dir=temp_dirs["archive"],
-        failed_dir=temp_dirs["failed"],
-        output_suffix=".duplex",
-        reverse_backs=True,
-        insert_blank_lastback=False,
-    )
-
-    # Should skip processing - file still in ingest
-    assert input_pdf.exists()
-
-    # No new output created
-    output_pdf = temp_dirs["completed"] / "already_done.duplex.pdf"
-    assert not output_pdf.exists()
 
 
 def test_process_pdf_file_corrupted_pdf(temp_dirs):
@@ -419,17 +367,19 @@ def test_process_pdf_file_completely_invalid_file(temp_dirs):
 
 def test_process_pdf_file_output_permission_error(temp_dirs, monkeypatch):
     """Test handling of permission error during atomic rename."""
-    from pathlib import Path as OrigPath
-
     # Create valid input PDF
     input_pdf = temp_dirs["ingest"] / "test.pdf"
     create_test_pdf(input_pdf, ["F1", "B1"])
 
-    # Mock Path.replace to raise PermissionError
-    def mock_replace(self, target):
-        raise PermissionError("Permission denied")
+    # Mock Path.replace to raise PermissionError when moving the output into place
+    real_replace = Path.replace
 
-    monkeypatch.setattr(OrigPath, "replace", mock_replace)
+    def mock_replace(self, target):
+        if Path(target).parent == temp_dirs["completed"]:
+            raise PermissionError("Permission denied")
+        return real_replace(self, target)
+
+    monkeypatch.setattr(Path, "replace", mock_replace)
 
     process_pdf_file(
         file_path=input_pdf,
@@ -449,6 +399,13 @@ def test_process_pdf_file_output_permission_error(temp_dirs, monkeypatch):
     # No output created (temp file should be cleaned up)
     output_pdf = temp_dirs["completed"] / "test.duplex.pdf"
     assert not output_pdf.exists()
+
+    # Nothing was published, so the input isn't recorded as published: moved back from failed, it
+    # is processed again.
+    monkeypatch.undo()
+    failed_pdf.rename(input_pdf)
+    _process(input_pdf, temp_dirs)
+    assert output_pdf.exists()
 
 
 def test_process_pdf_file_archive_failure_scenario(temp_dirs, monkeypatch):
@@ -620,3 +577,100 @@ def _capture_logs():
             logger.removeHandler(handler)
 
     return capture()
+
+
+def test_same_filename_dropped_twice_is_processed_twice(temp_dirs):
+    """A scanner that reuses a filename gets every scan published and archived."""
+    input_pdf = temp_dirs["ingest"] / "scan.pdf"
+    create_test_pdf(input_pdf, ["F1", "B1"])
+    _process(input_pdf, temp_dirs)
+
+    create_test_pdf(input_pdf, ["F1", "F2", "B2", "B1"])
+    _process(input_pdf, temp_dirs)
+
+    assert not input_pdf.exists()
+    assert _pdfs(temp_dirs["completed"]) == ["scan.duplex.pdf", "scan.duplex_1.pdf"]
+    assert _page_count(temp_dirs["completed"] / "scan.duplex.pdf") == 2
+    assert _page_count(temp_dirs["completed"] / "scan.duplex_1.pdf") == 4
+    assert _pdfs(temp_dirs["archive"]) == ["scan.pdf", "scan_1.pdf"]
+
+
+def _process_with_failing_archive(input_pdf: Path, temp_dirs, monkeypatch) -> None:
+    """Process a file while archiving fails, then stop failing as a restart would."""
+    real_safe_move = duplexer.cli.safe_move
+
+    def safe_move(source, dest_dir):
+        return None if dest_dir == temp_dirs["archive"] else real_safe_move(source, dest_dir)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(duplexer.cli, "safe_move", safe_move)
+        _process(input_pdf, temp_dirs)
+
+    assert input_pdf.exists()
+    assert _pdfs(temp_dirs["completed"]) == ["test.duplex.pdf"]
+
+
+def test_restart_after_archive_failure_archives_without_new_output(temp_dirs, monkeypatch):
+    """The output was published but the original wasn't archived: the restart only archives."""
+    input_pdf = temp_dirs["ingest"] / "test.pdf"
+    create_test_pdf(input_pdf, ["F1", "B1"])
+    _process_with_failing_archive(input_pdf, temp_dirs, monkeypatch)
+
+    _process(input_pdf, temp_dirs)
+
+    assert not input_pdf.exists()
+    assert _pdfs(temp_dirs["archive"]) == ["test.pdf"]
+    assert _pdfs(temp_dirs["completed"]) == ["test.duplex.pdf"]
+
+
+def test_restart_after_output_was_consumed_does_not_publish_again(temp_dirs, monkeypatch):
+    """The consumer took the output before the restart: the scan must not reach it twice."""
+    input_pdf = temp_dirs["ingest"] / "test.pdf"
+    create_test_pdf(input_pdf, ["F1", "B1"])
+    _process_with_failing_archive(input_pdf, temp_dirs, monkeypatch)
+    (temp_dirs["completed"] / "test.duplex.pdf").unlink()  # paperless consumed it
+
+    _process(input_pdf, temp_dirs)
+
+    assert not input_pdf.exists()
+    assert _pdfs(temp_dirs["archive"]) == ["test.pdf"]
+    assert list(temp_dirs["completed"].iterdir()) == []
+
+
+def test_restart_before_publish_publishes_the_finished_output(temp_dirs, monkeypatch):
+    """Killed between finishing the output and moving it into place: the restart publishes it."""
+    input_pdf = temp_dirs["ingest"] / "test.pdf"
+    create_test_pdf(input_pdf, ["F1", "F2", "B2", "B1"])
+
+    def killed(tmp_path, output_path):
+        raise _Killed
+
+    with monkeypatch.context() as patch:
+        patch.setattr(duplexer.cli, "_publish", killed)
+        with pytest.raises(_Killed):
+            _process(input_pdf, temp_dirs)
+    assert not (temp_dirs["completed"] / "test.duplex.pdf").exists()
+
+    _process(input_pdf, temp_dirs)
+
+    assert not input_pdf.exists()
+    assert _pdfs(temp_dirs["archive"]) == ["test.pdf"]
+    assert _pdfs(temp_dirs["completed"]) == ["test.duplex.pdf"]
+    assert _page_count(temp_dirs["completed"] / "test.duplex.pdf") == 4
+
+
+def test_record_left_by_an_earlier_scan_does_not_skip_a_new_one(temp_dirs, monkeypatch):
+    """Killed after archiving but before the record was removed: a rescan is still published."""
+    input_pdf = temp_dirs["ingest"] / "scan.pdf"
+    create_test_pdf(input_pdf, ["F1", "B1"])
+    with monkeypatch.context() as patch:
+        patch.setattr(duplexer.cli, "remove_publish_record", lambda *args: None)
+        _process(input_pdf, temp_dirs)
+    (temp_dirs["completed"] / "scan.duplex.pdf").unlink()  # paperless consumed it
+
+    create_test_pdf(input_pdf, ["F1", "F2", "B2", "B1"])
+    _process(input_pdf, temp_dirs)
+
+    assert not input_pdf.exists()
+    assert _pdfs(temp_dirs["completed"]) == ["scan.duplex.pdf"]
+    assert _page_count(temp_dirs["completed"] / "scan.duplex.pdf") == 4

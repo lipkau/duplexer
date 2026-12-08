@@ -20,7 +20,9 @@ These protect users' scans, so keep them when changing `interleave.py`, `io_util
   the file and the reason.
 - Process a file only once it is stable (size unchanged for `FILE_STABILITY_SECONDS`, or its `.ready` file exists in
   ready-file mode). Never process a `.ready` file as a PDF.
-- Never reprocess a completed file: a restart in the middle of a run must not create duplicates.
+- Never reprocess a completed file: a restart in the middle of a run must not create duplicates. The publish record in
+  `/ingest/archive/.publishing` lets the next attempt finish an interrupted run instead.
+- A reused filename is a new scan. Never skip it, and never overwrite an output still in `/completed`.
 - Keep page sizes, rotations and metadata (title, author, creator).
 - Stream pages; don't hold every page of a large PDF in memory at once.
 - Watching is event-driven (watchdog plus timers). Polling is only the fallback for filesystems without events.
