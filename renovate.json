@@ -3,5 +3,87 @@
   "extends": [
     "github>lipkau/gh-tools//renovate/default",
     "github>lipkau/gh-tools//renovate/container-release"
+  ],
+  "pip-compile": {
+    "description": "The image installs requirements.lock; the pip-compile manager reruns the uv command in its header",
+    "managerFilePatterns": ["/(^|/)requirements\\.lock$/"]
+  },
+  "pep621": {
+    "description": "pip-compile parses pyproject.toml itself and regenerates the lock with it. The pep621 manager would propose the same updates without the lock",
+    "enabled": false
+  },
+  "packageRules": [
+    {
+      "description": "The container-release preset labels shipped pep621 updates; with pep621 off, they come from pip-compile. The dev extra doesn't ship and stays unlabeled",
+      "matchManagers": ["pip-compile"],
+      "matchDepTypes": [
+        "project.dependencies",
+        "build-system.requires",
+        "requires-python",
+        "indirect"
+      ],
+      "matchUpdateTypes": ["patch", "digest", "pin", "pinDigest"],
+      "addLabels": ["release:patch"],
+      "commitBody": "Release: patch"
+    },
+    {
+      "matchManagers": ["pip-compile"],
+      "matchDepTypes": [
+        "project.dependencies",
+        "build-system.requires",
+        "requires-python",
+        "indirect"
+      ],
+      "matchUpdateTypes": ["minor"],
+      "matchCurrentVersion": "!/^v?0\\./",
+      "addLabels": ["release:patch"],
+      "commitBody": "Release: patch"
+    },
+    {
+      "matchManagers": ["pip-compile"],
+      "matchDepTypes": [
+        "project.dependencies",
+        "build-system.requires",
+        "requires-python",
+        "indirect"
+      ],
+      "matchUpdateTypes": ["minor"],
+      "matchCurrentVersion": "/^v?0\\./",
+      "addLabels": ["release:review"],
+      "automerge": false
+    },
+    {
+      "matchManagers": ["pip-compile"],
+      "matchDepTypes": [
+        "project.dependencies",
+        "build-system.requires",
+        "requires-python",
+        "indirect"
+      ],
+      "matchUpdateTypes": ["major", "replacement", "rollback", "bump"],
+      "addLabels": ["release:review"],
+      "automerge": false
+    },
+    {
+      "description": "uv's exclude-newer in pyproject.toml takes nothing younger than 3 days, so an earlier patch update would fail to lock",
+      "matchManagers": ["pip-compile"],
+      "matchDepTypes": [
+        "project.dependencies",
+        "build-system.requires",
+        "requires-python",
+        "indirect"
+      ],
+      "matchUpdateTypes": ["patch"],
+      "minimumReleaseAge": "3 days"
+    },
+    {
+      "description": "Lock file maintenance moves the shipped versions within their ranges, a compatible change. A lock file has no release date to wait for, and Renovate doesn't know that uv applies exclude-newer itself, so it would hold the branch forever without minimumReleaseAge null. Its own branch keeps the release label off npm's lock file maintenance",
+      "matchManagers": ["pip-compile"],
+      "matchUpdateTypes": ["lockFileMaintenance"],
+      "minimumReleaseAge": null,
+      "branchTopic": "pip-compile-refresh",
+      "addLabels": ["release:patch"],
+      "commitBody": "Release: patch"
+    }
   ]
 }

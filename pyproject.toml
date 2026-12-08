@@ -49,6 +49,11 @@ where = ["src"]
 [tool.setuptools.package-data]
 duplexer = ["py.typed"]
 
+[tool.uv.pip]
+# requirements.lock takes only releases at least as old as Renovate's minimumReleaseAge. Renovate
+# reruns the lock's header command without that wait, so uv applies it from here.
+exclude-newer = "3 days"
+
 [tool.setuptools_scm]
 # The image build has no Git history; it reports this unless CI passes the release version.
 fallback_version = "0.0.0+unknown"
