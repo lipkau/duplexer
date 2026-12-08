@@ -11,12 +11,7 @@ logger = logging.getLogger(__name__)
 
 
 def ensure_dir(path: Path) -> None:
-    """
-    Ensure directory exists, creating it if necessary.
-
-    Args:
-        path: Directory path to create
-    """
+    """Create the directory and its parents if they don't exist."""
     if not path.exists():
         path.mkdir(parents=True, exist_ok=True)
         logger.debug(f"Created directory: {path}")
@@ -77,15 +72,7 @@ def is_file_stable(file_path: Path, stability_seconds: float, earlier: FileState
 
 
 def has_ready_file(file_path: Path) -> bool:
-    """
-    Check if a .ready sidecar file exists for the given file.
-
-    Args:
-        file_path: Path to check for ready file
-
-    Returns:
-        True if .ready file exists
-    """
+    """Return True if the sidecar `<file_path>.ready` exists."""
     ready_path = Path(str(file_path) + ".ready")
     exists = ready_path.exists()
     if exists:
@@ -100,16 +87,10 @@ def is_file_ready(
     earlier: FileState | None,
 ) -> bool:
     """
-    Determine if file is ready for processing.
+    Return True if the file can be processed.
 
-    Args:
-        file_path: Path to file to check
-        require_ready_file: If True, require .ready sidecar file
-        stability_seconds: Seconds file must be stable if not using ready file
-        earlier: The file's state read at least `stability_seconds` ago, if not using ready file
-
-    Returns:
-        True if file is ready to process
+    With `require_ready_file`, that is when its `.ready` file exists; otherwise, when it is stable
+    (see `is_file_stable`).
     """
     if require_ready_file:
         return has_ready_file(file_path)
@@ -202,14 +183,9 @@ def remove_publish_record(input_path: Path, archive_dir: Path) -> None:
 
 def safe_move(source: Path, dest_dir: Path) -> Path | None:
     """
-    Safely move a file to destination directory, handling name conflicts.
+    Move `source` into `dest_dir`, numbering the name if it is taken.
 
-    Args:
-        source: Source file path
-        dest_dir: Destination directory
-
-    Returns:
-        Final destination path, or None if move failed
+    Return where it landed, or None, with the error logged, if the move fails.
     """
     ensure_dir(dest_dir)
     try:
@@ -223,15 +199,7 @@ def safe_move(source: Path, dest_dir: Path) -> Path | None:
 
 def get_output_path(input_path: Path, output_dir: Path, output_suffix: str) -> Path:
     """
-    Construct output path for a given input file.
-
-    Args:
-        input_path: Input file path
-        output_dir: Output directory
-        output_suffix: Suffix to add before extension
-
-    Returns:
-        Output file path
+    Return the output path for `input_path`, with `output_suffix` before the extension.
 
     Example:
         >>> get_output_path(Path("scan.pdf"), Path("/out"), ".duplex")
@@ -244,12 +212,7 @@ def get_output_path(input_path: Path, output_dir: Path, output_suffix: str) -> P
 
 
 def cleanup_ready_file(file_path: Path) -> None:
-    """
-    Remove .ready sidecar file if it exists.
-
-    Args:
-        file_path: Original file path
-    """
+    """Remove the `.ready` sidecar of `file_path`, if any. A failure to remove it is logged."""
     ready_path = Path(str(file_path) + ".ready")
     if ready_path.exists():
         try:
