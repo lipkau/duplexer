@@ -117,6 +117,26 @@ class ProcessingHandler(FileSystemEventHandler):
         logger.debug(f"File attribute event: {file_path}")
         self._mark_pending(file_path)
 
+    def on_moved(self, event: FileSystemEvent) -> None:
+        """Handle a rename inside the watched folder, such as `scan.pdf.part` to `scan.pdf`.
+
+        A file moved in from outside the folder arrives as a creation on Linux, so only renames
+        within the folder are queued here. The source name is free again, as after a deletion.
+        """
+        if event.is_directory:
+            return
+
+        source = Path(str(event.src_path))  # Ensure string conversion from bytes
+        file_path = Path(str(event.dest_path))
+        logger.debug(f"File moved event: {source} -> {file_path}")
+        with self.pending_lock:
+            self.processed_files.discard(source)
+        if file_path.parent != source.parent:
+            # macOS FSEvents also reports a move into a subfolder, such as the archive of a
+            # processed scan. Queuing it would process the scan a second time.
+            return
+        self._mark_pending(file_path)
+
     def on_deleted(self, event: FileSystemEvent) -> None:
         """Forget a deleted file, so a later file with its name is processed.
 

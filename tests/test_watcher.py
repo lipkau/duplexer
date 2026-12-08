@@ -6,6 +6,8 @@ import time
 from pathlib import Path
 from threading import Thread
 
+from watchdog.events import FileMovedEvent
+
 from conftest import create_test_pdf
 from duplexer.io_utils import is_file_stable
 from duplexer.watcher import FileWatcher, ProcessingHandler
@@ -572,6 +574,22 @@ def test_handler_checks_again_when_file_is_not_stable_yet(tmp_path):
     assert processed == ["test.pdf"]
 
 
+def test_handler_ignores_pdf_moved_into_a_subfolder(temp_dirs):
+    """Test that archiving a scan doesn't queue it again; macOS reports such moves to the handler."""
+    archived = temp_dirs["archive"] / "scan.pdf"
+    create_test_pdf(archived, ["F1", "B1"])
+    handler = ProcessingHandler(
+        pattern="*.pdf",
+        process_callback=lambda path: None,
+        require_ready_file=False,
+        stability_seconds=0.3,
+    )
+
+    handler.on_moved(FileMovedEvent(str(temp_dirs["ingest"] / "scan.pdf"), str(archived)))
+
+    assert handler.pending_files == {}
+
+
 def _archiving_callback(archive: Path, processed: list[int]):
     """Stand in for process_pdf_file: record the page count, then move the file out of /ingest."""
     from pypdf import PdfReader
@@ -682,6 +700,32 @@ def test_handler_processes_a_reused_name_after_a_stuck_file_was_deleted(temp_dir
 
     scan.unlink()
     handler.on_deleted(FileDeletedEvent(str(scan)))
+    create_test_pdf(scan, ["F1", "F2", "B2", "B1"])
+    handler._mark_pending(scan)  # as the new file's events would
+    time.sleep(0.5)
+
+    assert processed == ["scan.pdf", "scan.pdf"]
+
+
+def test_handler_processes_a_reused_name_after_a_stuck_file_was_renamed(temp_dirs):
+    """Test that renaming a file that couldn't be moved frees its name, as deleting it does."""
+    scan = temp_dirs["ingest"] / "scan.pdf"
+    processed: list[str] = []
+    handler = ProcessingHandler(
+        pattern="*.pdf",
+        process_callback=lambda path: processed.append(path.name),  # leaves the file in place
+        require_ready_file=False,
+        stability_seconds=0.05,
+    )
+
+    create_test_pdf(scan, ["F1", "B1"])
+    time.sleep(0.1)
+    handler._check_file_ready(scan)
+    assert scan in handler.processed_files
+
+    stuck = temp_dirs["ingest"] / "stuck.txt"
+    scan.rename(stuck)
+    handler.on_moved(FileMovedEvent(str(scan), str(stuck)))
     create_test_pdf(scan, ["F1", "F2", "B2", "B1"])
     handler._mark_pending(scan)  # as the new file's events would
     time.sleep(0.5)
