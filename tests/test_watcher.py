@@ -65,7 +65,8 @@ def test_handler_waits_for_a_file_growing_under_an_old_modification_time(
 
     with _growing_under_an_old_modification_time(scan):
         handler._mark_pending(scan)  # as the copy's first event would; no others arrive here
-        assert wait_until(lambda: readiness_checks.count(("scan.pdf", False)) >= 2)
+        # Each failed check schedules the next, about a second's worth of them here.
+        assert wait_until(lambda: readiness_checks.count(("scan.pdf", False)) >= 5)
         assert processed == []
 
     assert wait_until(lambda: processed == ["scan.pdf"])
@@ -150,7 +151,7 @@ def test_scan_once_takes_a_negative_stability_interval_as_none(temp_dirs):
     assert processed == ["scan.pdf"]
 
 
-def test_watcher_stopped_during_the_startup_wait_returns_promptly(temp_dirs):
+def test_watcher_stopped_during_the_startup_wait_returns_promptly(temp_dirs, monkeypatch):
     """Test that a stop doesn't wait out the startup check's stability interval."""
     create_test_pdf(temp_dirs["ingest"] / "scan.pdf", ["F1", "B1"])
     processed: list[str] = []
@@ -160,7 +161,10 @@ def test_watcher_stopped_during_the_startup_wait_returns_promptly(temp_dirs):
         pattern="*.pdf",
         stability_seconds=10.0,
     )
+    beat_attempts = _count_beat_attempts(watcher, monkeypatch)
     with watching(watcher) as watcher_thread:
+        # `watch()` beats once before the startup wait, then once per round of it.
+        assert wait_until(lambda: beat_attempts() >= 2)
         watcher.stop()
         watcher_thread.join(timeout=2.0)
 
