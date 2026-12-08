@@ -99,6 +99,59 @@ def test_watcher_waits_for_a_file_growing_under_an_old_modification_time_at_star
         watcher_thread.join(timeout=3.0)
 
 
+def test_watcher_processes_files_waiting_at_startup_one_at_a_time(temp_dirs):
+    """Test that the startup check doesn't hand files that were waiting to parallel timers.
+
+    Callbacks running at the same time could pick the same free output name.
+    """
+    for name in ("a", "b", "c"):
+        create_test_pdf(temp_dirs["ingest"] / f"{name}.pdf", ["F1", "B1"])
+    running = 0
+    most_at_once = 0
+    processed: list[str] = []
+
+    def callback(path: Path):
+        nonlocal running, most_at_once
+        running += 1
+        most_at_once = max(most_at_once, running)
+        time.sleep(0.1)
+        processed.append(path.name)
+        running -= 1
+
+    watcher = FileWatcher(
+        input_dir=temp_dirs["ingest"],
+        process_callback=callback,
+        pattern="*.pdf",
+        stability_seconds=0.2,
+        use_polling=False,
+    )
+    watcher_thread = Thread(target=watcher.watch, daemon=True)
+    watcher_thread.start()
+    try:
+        assert _wait_until(lambda: len(processed) == 3)
+    finally:
+        watcher.stop()
+        watcher_thread.join(timeout=3.0)
+
+    assert processed == ["a.pdf", "b.pdf", "c.pdf"]
+    assert most_at_once == 1
+
+
+def test_scan_once_takes_a_negative_stability_interval_as_none(temp_dirs):
+    """Test that a negative FILE_STABILITY_SECONDS, which the configuration accepts, still scans."""
+    create_test_pdf(temp_dirs["ingest"] / "scan.pdf", ["F1", "B1"])
+    processed: list[str] = []
+    watcher = FileWatcher(
+        input_dir=temp_dirs["ingest"],
+        process_callback=lambda path: processed.append(path.name),
+        pattern="*.pdf",
+        stability_seconds=-1.0,
+    )
+
+    assert watcher.scan_once() == 1
+    assert processed == ["scan.pdf"]
+
+
 def test_watcher_scan_once(temp_dirs):
     """Test single scan of directory."""
     # Create test PDF

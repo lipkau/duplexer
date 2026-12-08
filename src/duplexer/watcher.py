@@ -192,8 +192,8 @@ class ProcessingHandler(FileSystemEventHandler):
 
         Args:
             file_path: File to check
-            earlier: The file's state when this check was scheduled. Without it, as in the startup
-                check, the file is checked again after another interval unless it has a ready file.
+            earlier: The file's state read at least one stability interval ago. Without it, the
+                file is checked again after another interval unless it has a ready file.
         """
         from duplexer.io_utils import is_file_ready
 
@@ -330,6 +330,17 @@ class FileWatcher:
         logger.debug(f"Scanning {self.input_dir}, found {len(files)} matching files")
         return files
 
+    def _watch_for_an_interval(self, files: list[Path]) -> dict[Path, FileState | None]:
+        """Read the state of `files`, then wait one stability interval so they can be checked.
+
+        One look can't tell whether a file is still growing. In ready-file mode there is nothing to
+        wait for.
+        """
+        earlier = {file_path: read_file_state(file_path) for file_path in files}
+        if files and not self.require_ready_file:
+            time.sleep(max(self.stability_seconds, 0))
+        return earlier
+
     def scan_once(self) -> int:
         """
         Scan directory once and process all ready files.
@@ -346,9 +357,7 @@ class FileWatcher:
         processed_count = 0
 
         candidates = [path for path in self._matching_files() if path not in self.processed_files]
-        earlier = {path: read_file_state(path) for path in candidates}
-        if candidates and not self.require_ready_file:
-            time.sleep(self.stability_seconds)
+        earlier = self._watch_for_an_interval(candidates)
 
         for file_path in candidates:
             if is_file_ready(
@@ -400,14 +409,16 @@ class FileWatcher:
         try:
             # Files that were waiting before the observer started send no event. Check them only
             # now, so one that settles after this check is still caught: either its next event
-            # arrives, or the handler schedules the next check itself.
+            # arrives, or the handler schedules the next check itself. They are checked here, one
+            # after another, rather than each on a timer of its own.
             existing = self._matching_files()
             if existing:
                 logger.info(f"Checking {len(existing)} existing file(s)")
+            earlier = self._watch_for_an_interval(existing)
             for file_path in existing:
                 if not self.running:
                     break
-                handler._check_file_ready(file_path)
+                handler._check_file_ready(file_path, earlier[file_path])
 
             while self.running:
                 time.sleep(1)
