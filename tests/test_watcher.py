@@ -13,8 +13,7 @@ from watchdog.events import FileMovedEvent
 
 from conftest import (
     create_test_pdf,
-    record_handled_events,
-    touch_and_wait_until_handled,
+    touch_and_wait_until_seen,
     wait_until,
     watching,
 )
@@ -405,7 +404,7 @@ def test_watcher_processes_multiple_files_in_sequence(temp_dirs, tmp_path):
     assert processed == ["file1.pdf", "file2.pdf", "file3.pdf"]
 
 
-def test_watcher_handles_rapid_file_modifications(temp_dirs, readiness_checks):
+def test_watcher_handles_rapid_file_modifications(temp_dirs, held_timers, readiness_checks):
     """Test that multiple modifications to same file don't cause duplicate processing.
 
     This tests the timer cancellation logic when a file is modified multiple times.
@@ -419,28 +418,30 @@ def test_watcher_handles_rapid_file_modifications(temp_dirs, readiness_checks):
         input_dir=temp_dirs["ingest"],
         process_callback=callback,
         pattern="*.pdf",
-        stability_seconds=1.0,  # Longer stability to allow multiple modifications
+        stability_seconds=0.2,
     )
 
     with watching(watcher):
         handler = watcher.handler
         assert handler is not None
-        handled = record_handled_events(handler)
         dest_pdf = temp_dirs["ingest"] / "modified.pdf"
 
         # Rapidly modify the file multiple times
         create_test_pdf(dest_pdf, ["F1", "B1"])
-        # Its close comes last, so no event of the write is still on its way after it.
-        assert wait_until(lambda: ("closed", dest_pdf) in handled)
         for _ in range(3):
-            touch_and_wait_until_handled(dest_pdf, handled)
+            touch_and_wait_until_seen(handler, dest_pdf)
 
+        # Each change replaced the check before it. One left running would check the file again.
+        with handler.pending_lock:  # so no event replaces a check meanwhile
+            running = [timer for timer in held_timers.timers if not timer.finished.is_set()]
+            assert running == [handler.pending_files[dest_pdf]]
+
+        held_timers.release()
         assert wait_until(lambda: processed)
         assert wait_until(lambda: not handler.pending_files)
 
     # Should only be processed once despite multiple modifications
     assert processed == ["modified.pdf"]
-    # Each event replaced the file's check. One left running would have checked the file as well.
     assert readiness_checks == [("modified.pdf", True)]
 
 

@@ -1,18 +1,20 @@
 """Test fixtures and utilities."""
 
+import os
+import threading
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from threading import Event, Thread
 
 import pytest
 from pypdf import PdfReader, PdfWriter
 from reportlab.lib.pagesizes import letter
 from reportlab.pdfgen import canvas
-from watchdog.events import FileSystemEvent
 
 import duplexer.io_utils
+import duplexer.watcher
+from duplexer.io_utils import FileState
 from duplexer.watcher import FileWatcher, ProcessingHandler
 
 
@@ -32,13 +34,13 @@ def wait_until(condition: Callable[[], object], timeout: float = 5.0) -> bool:
 
 
 @contextmanager
-def watching(watcher: FileWatcher) -> Iterator[Thread]:
+def watching(watcher: FileWatcher) -> Iterator[threading.Thread]:
     """Run `watcher.watch()` on a thread, from when it has listed the files waiting at startup.
 
     From then on, a file the test creates reaches the watcher only through the observer's events,
     which the observer delivers from before that list.
     """
-    listed = Event()
+    listed = threading.Event()
     list_files = watcher._matching_files
 
     def matching_files() -> list[Path]:
@@ -47,7 +49,7 @@ def watching(watcher: FileWatcher) -> Iterator[Thread]:
         return files
 
     watcher._matching_files = matching_files
-    thread = Thread(target=watcher.watch, daemon=True)
+    thread = threading.Thread(target=watcher.watch, daemon=True)
     thread.start()
     try:
         assert listed.wait(timeout=5)
@@ -57,28 +59,56 @@ def watching(watcher: FileWatcher) -> Iterator[Thread]:
         thread.join(timeout=5)
 
 
-def record_handled_events(handler: ProcessingHandler) -> list[tuple[str, Path]]:
-    """Record each event `handler` has finished handling, as (event type, path), in order."""
-    handled: list[tuple[str, Path]] = []
-    dispatch = handler.dispatch
+class HeldTimers:
+    """The watcher's check timers, held back until the test releases them."""
 
-    def record(event: FileSystemEvent) -> None:
-        dispatch(event)
-        handled.append((event.event_type, Path(str(event.src_path))))
+    def __init__(self) -> None:
+        self.timers: list[threading.Timer] = []
+        self._released = False
+        self._lock = threading.Lock()
 
-    handler.dispatch = record
-    return handled
+    def hold(self, timer: threading.Timer) -> None:
+        with self._lock:
+            if not self._released:
+                self.timers.append(timer)
+                return
+        threading.Thread.start(timer)
+
+    def release(self) -> None:
+        """Start the held timers; from now on, new ones start as usual."""
+        with self._lock:
+            self._released = True
+        for timer in self.timers:
+            threading.Thread.start(timer)
 
 
-def touch_and_wait_until_handled(path: Path, handled: list[tuple[str, Path]]) -> None:
-    """Touch `path`, then wait until its handler has handled the event the touch sends.
+@pytest.fixture
+def held_timers(monkeypatch) -> HeldTimers:
+    """Keep the watcher's checks from running until the test calls `release()`.
 
-    No other change to `path` may still be on its way to the handler, or its event could be taken
-    for the touch's.
+    Changes the test makes meanwhile can only replace checks, never race one that is due.
     """
-    seen = handled.count(("attrib", path))
-    path.touch()
-    assert wait_until(lambda: handled.count(("attrib", path)) > seen)
+    held = HeldTimers()
+
+    class HeldTimer(threading.Timer):
+        def start(self) -> None:
+            held.hold(self)
+
+    monkeypatch.setattr(duplexer.watcher.threading, "Timer", HeldTimer)
+    return held
+
+
+def touch_and_wait_until_seen(handler: ProcessingHandler, path: Path) -> None:
+    """Give `path` a new modification time, then wait until a check against it is scheduled."""
+    touched = path.stat().st_mtime_ns + 1_000_000_000
+    os.utime(path, ns=(touched, touched))
+
+    def check_scheduled() -> bool:
+        timer = handler.pending_files.get(path)
+        state = tuple(timer.args)[1] if timer is not None else None
+        return isinstance(state, FileState) and state.mtime_ns == touched
+
+    assert wait_until(check_scheduled)
 
 
 @pytest.fixture

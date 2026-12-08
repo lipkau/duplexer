@@ -5,8 +5,7 @@ from pathlib import Path
 
 from conftest import (
     create_test_pdf,
-    record_handled_events,
-    touch_and_wait_until_handled,
+    touch_and_wait_until_seen,
     wait_until,
     watching,
 )
@@ -33,7 +32,7 @@ def test_live_file_watching(temp_dirs, tmp_path):
         input_dir=temp_dirs["ingest"],
         process_callback=callback,
         pattern="*.pdf",
-        stability_seconds=0.5,
+        stability_seconds=0.2,
     )
 
     with watching(watcher):
@@ -47,7 +46,7 @@ def test_live_file_watching(temp_dirs, tmp_path):
     assert processed == ["test.pdf"]
 
 
-def test_live_file_watching_with_modification(temp_dirs, readiness_checks):
+def test_live_file_watching_with_modification(temp_dirs, held_timers, readiness_checks):
     """Test that watcher processes file after it becomes stable."""
     processed = []
 
@@ -58,28 +57,30 @@ def test_live_file_watching_with_modification(temp_dirs, readiness_checks):
         input_dir=temp_dirs["ingest"],
         process_callback=callback,
         pattern="*.pdf",
-        stability_seconds=0.5,
+        stability_seconds=0.2,
     )
 
     with watching(watcher):
         handler = watcher.handler
         assert handler is not None
-        handled = record_handled_events(handler)
 
         # Create a file and keep modifying it, each time once the watcher has seen the change
         test_file = temp_dirs["ingest"] / "growing.pdf"
         create_test_pdf(test_file, ["F1", "B1"])
-        # Its close comes last, so no event of the write is still on its way after it.
-        assert wait_until(lambda: ("closed", test_file) in handled)
         for _i in range(3):
-            touch_and_wait_until_handled(test_file, handled)
+            touch_and_wait_until_seen(handler, test_file)
 
+        # Each change replaced the check before it. One left running would check the file again.
+        with handler.pending_lock:  # so no event replaces a check meanwhile
+            running = [timer for timer in held_timers.timers if not timer.finished.is_set()]
+            assert running == [handler.pending_files[test_file]]
+
+        held_timers.release()
         assert wait_until(lambda: processed)
         assert wait_until(lambda: not handler.pending_files)
 
     # Should be processed exactly once after becoming stable
     assert processed == ["growing.pdf"]
-    # Each event replaced the file's check. One left running would have checked the file as well.
     assert readiness_checks == [("growing.pdf", True)]
 
 
