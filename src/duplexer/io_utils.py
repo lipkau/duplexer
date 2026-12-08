@@ -123,7 +123,12 @@ def create_temp_file(directory: Path, suffix: str) -> Path:
             fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
         except FileExistsError:
             continue
-        os.close(fd)
+        try:
+            os.close(fd)
+        except OSError:
+            # The caller never learns the path, so it couldn't remove the file.
+            path.unlink(missing_ok=True)
+            raise
         return path
 
 

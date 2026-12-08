@@ -36,6 +36,20 @@ def test_create_temp_file_never_reuses_an_existing_name(tmp_path, monkeypatch):
     assert existing.read_bytes() == b"earlier output"
 
 
+def test_create_temp_file_removes_the_file_when_close_fails(tmp_path, monkeypatch):
+    real_close = os.close
+
+    def failing_close(fd):
+        real_close(fd)
+        raise OSError("close failed")
+
+    monkeypatch.setattr(duplexer.io_utils.os, "close", failing_close)
+
+    with pytest.raises(OSError, match="close failed"):
+        create_temp_file(tmp_path, ".pdf.part")
+    assert list(tmp_path.iterdir()) == []
+
+
 def test_ensure_dir(tmp_path):
     """Test that ensure_dir creates a directory if it doesn't exist."""
     new_dir = tmp_path / "new_dir"
