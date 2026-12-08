@@ -59,4 +59,5 @@ services:
 
 Point the scanner's manual-duplex output at `duplex-scans/` and keep single-sided scans going to `consume/` directly.
 As in the minimal example, create `duplex-scans/` before starting so that both UID 1000 and you can write to it, and
-let UID 1000 write to `consume/`.
+let UID 1000 write to `consume/`. Duplexer's output files are readable only by UID 1000, which is also the user
+paperless-ngx runs as unless you change its `USERMAP_UID`; keep the two the same.
