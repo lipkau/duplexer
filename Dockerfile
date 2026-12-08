@@ -51,7 +51,7 @@ ENV SCAN_GLOB=*.pdf \
   OUTPUT_SUFFIX=.duplex \
   REQUIRE_READY_FILE=false
 
-# Healthy while the watcher touches /tmp/duplexer.alive, which it does every second; see the README
+# Healthy while /ingest and /completed exist and the watcher beats; see the README
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
   CMD ["python", "-m", "duplexer.healthcheck"]
 

@@ -55,7 +55,9 @@ def _is_watching(observer: BaseObserver) -> bool:
     Its emitter threads read the filesystem and its own thread dispatches what they read; an
     emitter ends on its own, for example when the watched directory is removed.
     """
-    emitters = observer.emitters
+    # One copy, taken in a single C call: stop() clears the live set, and the signal handler can
+    # call it between two steps of a Python loop over it.
+    emitters = tuple(observer.emitters)
     return observer.is_alive() and bool(emitters) and all(e.is_alive() for e in emitters)
 
 
