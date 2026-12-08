@@ -24,8 +24,10 @@ and the original moves to `scans/archive/` (or to `scans/failed/` if it can't be
 ```bash
 # Duplexer runs as UID 1000 and must be able to write to both folders.
 # Create them first: Docker would create missing ones owned by root.
+# Your group keeps write access, so you can still drop scans in.
 mkdir -p scans completed
-sudo chown 1000:1000 scans completed
+chmod 775 scans completed
+sudo chown 1000:"$(id -g)" scans completed
 
 docker compose up -d
 cp scan.pdf scans/
@@ -56,4 +58,5 @@ services:
 ```
 
 Point the scanner's manual-duplex output at `duplex-scans/` and keep single-sided scans going to `consume/` directly.
-As in the minimal example, create `duplex-scans/` before starting and let UID 1000 write to it and to `consume/`.
+As in the minimal example, create `duplex-scans/` before starting so that both UID 1000 and you can write to it, and
+let UID 1000 write to `consume/`.
