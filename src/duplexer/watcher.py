@@ -172,6 +172,11 @@ class ProcessingHandler(FileSystemEventHandler):
             if file_path in self.processed_files:
                 return
 
+            # The path was a regular file when it was queued, but may have been replaced since.
+            if not file_path.is_file():
+                logger.debug(f"{file_path.name} is gone or not a regular file, skipping")
+                return
+
             ready = is_file_ready(file_path, self.require_ready_file, self.stability_seconds)
             if ready:
                 self.processed_files.add(file_path)
