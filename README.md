@@ -69,6 +69,9 @@ docker run -d \
 
 The legacy `v1` and `dev` tags are frozen.
 
+`docker run --rm ghcr.io/lipkau/duplexer:<tag> --version` prints the release an image belongs to.
+Pull request builds print `0.0.0+unknown`, and images released before this feature print `0.1.0`.
+
 For Docker Compose examples (including paperless-ngx integration), see [`docker-compose.examples.md`](docker-compose.examples.md).
 
 ## Configuration

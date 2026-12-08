@@ -1,8 +1,18 @@
 """Tests for CLI functionality."""
 
+from importlib.metadata import version
+
 from click.testing import CliRunner
 
 from duplexer.cli import cli
+
+
+def test_version_matches_the_installed_package():
+    """--version reports the version the package was built with, not a hardcoded one."""
+    result = CliRunner().invoke(cli, ["--version"])
+
+    assert result.exit_code == 0
+    assert result.output.strip().endswith(f"version {version('duplexer')}")
 
 
 def test_interleave_command_success(sample_duplex_pdf, tmp_path):

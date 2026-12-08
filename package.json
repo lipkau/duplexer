@@ -1,6 +1,5 @@
 {
   "name": "duplexer",
-  "version": "0.1.0",
   "private": true,
   "scripts": {
     "lint:md": "biome check",

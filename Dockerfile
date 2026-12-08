@@ -16,12 +16,17 @@ ENV PYTHONUNBUFFERED=1 \
   PIP_NO_CACHE_DIR=1 \
   PIP_DISABLE_PIP_VERSION_CHECK=1
 
+# The release this image is built for, such as v1.2.3. CI plans it before the release tag
+# exists; without it, --version reports 0.0.0+unknown.
+ARG VERSION=
+
 # Install the package into site-packages from a bind mount of the build context, so no copy of
 # the sources stays in the image. `rw` lets setuptools write its build files; they are discarded.
 # pip is only needed for this step, so remove it afterwards to keep pip and the packages it
 # vendors out of the image.
 RUN --mount=type=bind,target=/tmp/duplexer-src,rw \
-  pip install --no-cache-dir --disable-pip-version-check --no-compile /tmp/duplexer-src \
+  if [ -n "$VERSION" ]; then export SETUPTOOLS_SCM_PRETEND_VERSION="${VERSION#v}"; fi \
+  && pip install --no-cache-dir --disable-pip-version-check --no-compile /tmp/duplexer-src \
   && pip uninstall -y pip
 
 # Create non-root user and volume mount points
