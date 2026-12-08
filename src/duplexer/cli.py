@@ -29,12 +29,7 @@ logger = logging.getLogger(__name__)
 
 
 def setup_logging(verbose: bool = False) -> None:
-    """
-    Configure logging.
-
-    Args:
-        verbose: If True, set DEBUG level; otherwise use LOG_LEVEL env var
-    """
+    """Configure logging at the `LOG_LEVEL` level, or at DEBUG if `verbose`."""
     log_level = os.getenv("LOG_LEVEL", "INFO").upper()
     if verbose:
         log_level = "DEBUG"
@@ -47,7 +42,6 @@ def setup_logging(verbose: bool = False) -> None:
 
 
 def str_to_bool(value: str) -> bool:
-    """Convert string to boolean."""
     return value.lower() in ("true", "1", "yes", "on")
 
 
@@ -114,17 +108,7 @@ def process_pdf_file(
     """
     Process a single PDF file for duplex interleaving.
 
-    Args:
-        file_path: Path to input PDF file
-        output_dir: Directory for processed output
-        archive_dir: Directory to archive successfully processed files
-        failed_dir: Directory to move failed/invalid files
-        output_suffix: Suffix to add to output filename
-        reverse_backs: Whether back pages are in reverse order
-        insert_blank_lastback: Whether to insert blank page for odd counts
-
-    Raises:
-        Does not raise - all errors are handled internally with logging
+    Never raises: errors are logged, and an input that fails goes to `failed_dir`.
     """
     logger.info(f"Processing: {file_path.name}")
 
@@ -282,16 +266,7 @@ def log_watch_config(
     failed_dir: Path,
     config: WatchConfig,
 ) -> None:
-    """
-    Log the watch configuration for user visibility.
-
-    Args:
-        input_dir: Input directory path
-        output_dir: Output directory path
-        archive_dir: Archive directory path
-        failed_dir: Failed directory path
-        config: Configuration from load_watch_config
-    """
+    """Log the watch configuration for user visibility."""
     logger.info("=== Duplexer Configuration ===")
     logger.info(f"Input directory: {input_dir}")
     logger.info(f"Output directory: {output_dir}")
@@ -312,18 +287,7 @@ def setup_watch_directories(
     archive_dir: Path,
     failed_dir: Path,
 ) -> None:
-    """
-    Validate input directory exists and create output directories.
-
-    Args:
-        input_dir: Input directory path (must exist)
-        output_dir: Output directory path (will be created)
-        archive_dir: Archive directory path (will be created)
-        failed_dir: Failed directory path (will be created)
-
-    Raises:
-        SystemExit: If input directory does not exist
-    """
+    """Create the output, archive and failed directories. Exit if `input_dir` doesn't exist."""
     if not input_dir.exists():
         logger.error(f"Input directory does not exist: {input_dir}")
         sys.exit(1)
@@ -341,23 +305,9 @@ def create_process_callback(
     reverse_backs: bool,
     insert_blank_lastback: bool,
 ) -> Callable[[Path], None]:
-    """
-    Create a process callback function with configuration captured in closure.
-
-    Args:
-        output_dir: Output directory for processed files
-        archive_dir: Archive directory for originals
-        failed_dir: Failed directory for invalid files
-        output_suffix: Suffix to add to output filenames
-        reverse_backs: Whether back pages are reversed
-        insert_blank_lastback: Whether to insert blank for odd pages
-
-    Returns:
-        Callable that accepts a file path and processes it
-    """
+    """Return a callback that runs `process_pdf_file` on a path with this configuration."""
 
     def process_file(file_path: Path) -> None:
-        """Wrapper for process_pdf_file with captured configuration."""
         process_pdf_file(
             file_path=file_path,
             output_dir=output_dir,

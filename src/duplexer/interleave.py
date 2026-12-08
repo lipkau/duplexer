@@ -21,13 +21,7 @@ class InvalidPageCountError(DuplexError):
 
 
 def copy_metadata(reader: PdfReader, writer: PdfWriter) -> None:
-    """
-    Copy document metadata from reader to writer.
-
-    Args:
-        reader: Source PDF reader
-        writer: Destination PDF writer
-    """
+    """Copy the title, author, subject and creator from reader to writer."""
     if reader.metadata:
         metadata = {}
         if "/Title" in reader.metadata:
@@ -56,11 +50,8 @@ def interleave_duplex(
     Input PDF pages are ordered: F1, F2, ..., Fn, Bn, B(n-1), ..., B1
     Output PDF pages are ordered: F1, B1, F2, B2, ..., Fn, Bn
 
-    Args:
-        input_path: Path to input PDF
-        output_path: Path to output PDF
-        reverse_backs: If True, back pages are in reverse order (default: True)
-        insert_blank_lastback: If True and page count is odd, insert a blank back page
+    Without `reverse_backs`, the input's backs are taken as B1, ..., Bn instead. With an odd page
+    count, `insert_blank_lastback` adds a blank last back page the size of the last front.
 
     Raises:
         DuplexError: If the PDF is unreadable, encrypted or has no pages, or the output can't be

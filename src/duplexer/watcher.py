@@ -71,15 +71,6 @@ class ProcessingHandler(FileSystemEventHandler):
         require_ready_file: bool,
         stability_seconds: float,
     ):
-        """
-        Initialize handler.
-
-        Args:
-            pattern: Glob pattern for files to process (e.g., "*.pdf")
-            process_callback: Function to call for each file
-            require_ready_file: If True, only process when .ready file exists
-            stability_seconds: Seconds to wait for file stability
-        """
         super().__init__()
         self.pattern = pattern
         self.process_callback = process_callback
@@ -96,7 +87,6 @@ class ProcessingHandler(FileSystemEventHandler):
         self._stopping = False
 
     def on_created(self, event: FileSystemEvent) -> None:
-        """Handle file creation events."""
         if event.is_directory:
             return
 
@@ -105,7 +95,6 @@ class ProcessingHandler(FileSystemEventHandler):
         self._mark_pending(file_path)
 
     def on_modified(self, event: FileSystemEvent) -> None:
-        """Handle file modification events."""
         if event.is_directory:
             return
 
@@ -193,10 +182,8 @@ class ProcessingHandler(FileSystemEventHandler):
     def _check_file_ready(self, file_path: Path, earlier: FileState | None = None) -> None:
         """Check if a file is ready and process it.
 
-        Args:
-            file_path: File to check
-            earlier: The file's state read at least one stability interval ago. Without it, the
-                file is checked again after another interval unless it has a ready file.
+        `earlier` is the file's state read at least one stability interval ago. Without it, the
+        file is checked again after another interval unless it has a ready file.
         """
         from duplexer.io_utils import is_file_ready
 
@@ -296,17 +283,7 @@ class FileWatcher:
         require_ready_file: bool = False,
         heartbeat_file: Path | None = None,
     ):
-        """
-        Initialize file watcher.
-
-        Args:
-            input_dir: Directory to watch
-            process_callback: Function to call for each file
-            pattern: Glob pattern for files to watch
-            stability_seconds: Time file must be stable before processing
-            require_ready_file: If True, require .ready sidecar file
-            heartbeat_file: File that `watch()` touches while it is alive, for the health check
-        """
+        """`heartbeat_file`, if given, is touched while `watch()` is alive, for the health check."""
         self.input_dir = input_dir
         self.process_callback = process_callback
         self.pattern = pattern
@@ -328,7 +305,6 @@ class FileWatcher:
         logger.info(f"FileWatcher initialized: {input_dir} (pattern={pattern})")
 
     def _signal_handler(self, signum: int, frame) -> None:
-        """Handle shutdown signals."""
         logger.info(f"Received signal {signum}, shutting down...")
         self.stop()
 
@@ -391,14 +367,11 @@ class FileWatcher:
 
     def scan_once(self) -> int:
         """
-        Scan directory once and process all ready files.
+        Scan directory once, process all ready files, and return how many were processed.
 
         Without ready files, the scan watches the new files for `stability_seconds` first, since one
         look can't tell whether a file is still growing. A file that isn't ready yet is skipped; the
         next scan checks it again.
-
-        Returns:
-            Number of files processed
         """
         from duplexer.io_utils import is_file_ready
 
