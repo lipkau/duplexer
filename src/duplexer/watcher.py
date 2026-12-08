@@ -251,6 +251,17 @@ class ProcessingHandler(FileSystemEventHandler):
             # Events for this path were ignored during processing, so check the new file now.
             self._mark_pending(file_path)
 
+    def is_responsive(self) -> bool:
+        """Return True unless event handling has held the lock for a second or longer.
+
+        Events are handled under the lock, which is only ever held briefly. Held longer, handling
+        is stuck, for example in a stat call on a hung filesystem.
+        """
+        if not self.pending_lock.acquire(timeout=1):
+            return False
+        self.pending_lock.release()
+        return True
+
     def stop_new_checks(self) -> None:
         """Start no further checks. Safe in a signal handler: it neither waits nor takes the lock."""
         self._stopping = True
@@ -346,8 +357,16 @@ class FileWatcher:
         return earlier
 
     def _beat(self) -> None:
-        """Touch the heartbeat file while `watch()` runs, so the health check sees it alive."""
+        """Touch the heartbeat file while `watch()` runs and handles events, for the health check.
+
+        A watcher whose observer delivers no events, or whose handling is stuck, sees no new
+        files, so it isn't alive.
+        """
         if self.heartbeat_file is None or not self.running:
+            return
+        if self.observer is None or not _is_watching(self.observer):
+            return
+        if self.handler is None or not self.handler.is_responsive():
             return
         try:
             self.heartbeat_file.touch()
@@ -416,9 +435,9 @@ class FileWatcher:
 
         # inotify events work on /ingest, a local bind mount. A filesystem without events, such as
         # a network share, would need watchdog's PollingObserver here instead.
-        observer = self.observer = Observer()
-        observer.schedule(handler, str(self.input_dir), recursive=False)
-        observer.start()
+        self.observer = Observer()
+        self.observer.schedule(handler, str(self.input_dir), recursive=False)
+        self.observer.start()
         self._beat()
 
         try:
@@ -437,9 +456,7 @@ class FileWatcher:
                 self._beat()
 
             while self.running:
-                # An observer that delivers no events sees no new files, so the watcher isn't alive.
-                if _is_watching(observer):
-                    self._beat()
+                self._beat()
                 time.sleep(1)
         except KeyboardInterrupt:
             logger.info("Interrupted by user")

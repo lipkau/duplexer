@@ -1135,6 +1135,55 @@ def test_watcher_stops_beating_when_it_receives_no_more_events(temp_dirs, tmp_pa
         thread.join(timeout=5)
 
 
+def test_watcher_stops_beating_when_its_emitter_dies_during_the_startup_wait(temp_dirs, tmp_path):
+    """Test that the startup wait for waiting files beats only while events are delivered."""
+    heartbeat = tmp_path / "duplexer.alive"
+    create_test_pdf(temp_dirs["ingest"] / "scan.pdf", ["F1", "B1"])
+    watcher = FileWatcher(
+        input_dir=temp_dirs["ingest"],
+        process_callback=lambda path: None,
+        stability_seconds=30,
+        heartbeat_file=heartbeat,
+    )
+    thread = _watch_in_background(watcher)
+    try:
+        assert _wait_until(heartbeat.exists)
+        assert watcher.observer is not None
+        for emitter in list(watcher.observer.emitters):
+            emitter.stop()
+            emitter.join(timeout=5)
+        time.sleep(0.5)
+        last_beat = heartbeat.stat().st_mtime_ns
+        time.sleep(1.5)
+        assert heartbeat.stat().st_mtime_ns == last_beat
+    finally:
+        watcher.stop()
+        thread.join(timeout=5)
+
+
+def test_watcher_stops_beating_while_event_handling_is_stuck(temp_dirs, tmp_path):
+    """Test that the heartbeat stops while event handling holds the handler's lock, and resumes."""
+    heartbeat = tmp_path / "duplexer.alive"
+    watcher = FileWatcher(
+        input_dir=temp_dirs["ingest"],
+        process_callback=lambda path: None,
+        heartbeat_file=heartbeat,
+    )
+    thread = _watch_in_background(watcher)
+    try:
+        assert _wait_until(heartbeat.exists)
+        assert watcher.handler is not None
+        with watcher.handler.pending_lock:  # as a handler stuck in a stat call would hold it
+            time.sleep(1.2)
+            last_beat = heartbeat.stat().st_mtime_ns
+            time.sleep(2.5)
+            assert heartbeat.stat().st_mtime_ns == last_beat
+        assert _wait_until(lambda: heartbeat.stat().st_mtime_ns > last_beat, timeout=5)
+    finally:
+        watcher.stop()
+        thread.join(timeout=5)
+
+
 def test_scan_once_writes_no_heartbeat(temp_dirs, tmp_path):
     """Test that `--once` leaves no heartbeat behind: it isn't a long-running watcher."""
     heartbeat = tmp_path / "duplexer.alive"
