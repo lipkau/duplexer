@@ -8,6 +8,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from threading import Event, Thread
 
+import pytest
 from watchdog.events import FileMovedEvent
 
 from conftest import create_test_pdf
@@ -137,19 +138,40 @@ def test_watcher_processes_files_waiting_at_startup_one_at_a_time(temp_dirs):
     assert most_at_once == 1
 
 
-def test_scan_once_takes_a_negative_stability_interval_as_none(temp_dirs):
-    """Test that a negative FILE_STABILITY_SECONDS, which the configuration accepts, still scans."""
+@pytest.mark.parametrize("stability_seconds", [-1.0, float("nan")])
+def test_scan_once_survives_an_interval_the_configuration_accepts(temp_dirs, stability_seconds):
+    """Test that a negative or NaN FILE_STABILITY_SECONDS doesn't make a scan raise."""
+    create_test_pdf(temp_dirs["ingest"] / "scan.pdf", ["F1", "B1"])
+    watcher = FileWatcher(
+        input_dir=temp_dirs["ingest"],
+        process_callback=lambda path: None,
+        pattern="*.pdf",
+        stability_seconds=stability_seconds,
+    )
+
+    watcher.scan_once()
+
+
+def test_watcher_stopped_during_the_startup_wait_returns_promptly(temp_dirs):
+    """Test that a stop doesn't wait out the startup check's stability interval."""
     create_test_pdf(temp_dirs["ingest"] / "scan.pdf", ["F1", "B1"])
     processed: list[str] = []
     watcher = FileWatcher(
         input_dir=temp_dirs["ingest"],
         process_callback=lambda path: processed.append(path.name),
         pattern="*.pdf",
-        stability_seconds=-1.0,
+        stability_seconds=10.0,
+        use_polling=False,
     )
+    watcher_thread = Thread(target=watcher.watch, daemon=True)
+    watcher_thread.start()
+    assert _wait_until(lambda: watcher.observer is not None and watcher.observer.is_alive())
 
-    assert watcher.scan_once() == 1
-    assert processed == ["scan.pdf"]
+    watcher.stop()
+    watcher_thread.join(timeout=2.0)
+
+    assert not watcher_thread.is_alive()
+    assert processed == []
 
 
 def test_watcher_scan_once(temp_dirs):

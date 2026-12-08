@@ -303,6 +303,8 @@ class FileWatcher:
         self.require_ready_file = require_ready_file
         self.use_polling = use_polling or not WATCHDOG_AVAILABLE
         self.running = False
+        # Set by stop(). Unlike `running`, it is also seen by `scan_once()` on its own (`--once`).
+        self._stop_requested = False
         self.observer: BaseObserver | None = None
         self.handler: ProcessingHandler | None = None
         self.processed_files: set[Path] = set()
@@ -334,11 +336,15 @@ class FileWatcher:
         """Read the state of `files`, then wait one stability interval so they can be checked.
 
         One look can't tell whether a file is still growing. In ready-file mode there is nothing to
-        wait for.
+        wait for. A stop ends the wait early; the files then count as not stable yet.
         """
         earlier = {file_path: read_file_state(file_path) for file_path in files}
         if files and not self.require_ready_file:
-            time.sleep(max(self.stability_seconds, 0))
+            # Short sleeps, so a stop isn't held up for the whole interval. A negative or NaN
+            # interval, which the configuration accepts, waits not at all.
+            deadline = time.monotonic() + self.stability_seconds
+            while not self._stop_requested and (remaining := deadline - time.monotonic()) > 0:
+                time.sleep(min(remaining, 0.1))
         return earlier
 
     def scan_once(self) -> int:
@@ -451,6 +457,7 @@ class FileWatcher:
         in the startup check, so it must not wait or take that lock itself.
         """
         self.running = False
+        self._stop_requested = True
         if self.handler:
             self.handler.stop_new_checks()
         if self.observer:
