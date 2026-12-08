@@ -60,25 +60,33 @@ def watching(watcher: FileWatcher) -> Iterator[threading.Thread]:
 
 
 class HeldTimers:
-    """The watcher's check timers, held back until the test releases them."""
+    """The watcher's check timers, held back while the test holds them."""
 
     def __init__(self) -> None:
-        self.timers: list[threading.Timer] = []
-        self._released = False
+        self.timers: list[threading.Timer] = []  # every timer held, in order
+        self._waiting: list[threading.Timer] = []
+        self._holding = True
         self._lock = threading.Lock()
 
-    def hold(self, timer: threading.Timer) -> None:
+    def add(self, timer: threading.Timer) -> None:
         with self._lock:
-            if not self._released:
+            if self._holding:
                 self.timers.append(timer)
+                self._waiting.append(timer)
                 return
         threading.Thread.start(timer)
 
-    def release(self) -> None:
-        """Start the held timers; from now on, new ones start as usual."""
+    def hold(self) -> None:
+        """Hold the timers created from now on, until `release()`."""
         with self._lock:
-            self._released = True
-        for timer in self.timers:
+            self._holding = True
+
+    def release(self) -> None:
+        """Start the held timers, and new ones as usual from now on."""
+        with self._lock:
+            self._holding = False
+            waiting, self._waiting = self._waiting, []
+        for timer in waiting:
             threading.Thread.start(timer)
 
 
@@ -92,7 +100,7 @@ def held_timers(monkeypatch) -> HeldTimers:
 
     class HeldTimer(threading.Timer):
         def start(self) -> None:
-            held.hold(self)
+            held.add(self)
 
     monkeypatch.setattr(duplexer.watcher.threading, "Timer", HeldTimer)
     return held

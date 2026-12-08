@@ -107,7 +107,7 @@ def test_live_watching_processes_file_renamed_inside_ingest(temp_dirs):
 
 
 def test_live_watching_processes_pdf_when_ready_file_is_renamed_into_place(
-    temp_dirs, tmp_path, readiness_checks
+    temp_dirs, tmp_path, held_timers, readiness_checks
 ):
     """Test that renaming to a .ready name in ready-file mode releases the PDF, like creating it."""
     source_pdf = tmp_path / "source.pdf"
@@ -121,16 +121,25 @@ def test_live_watching_processes_pdf_when_ready_file_is_renamed_into_place(
         stability_seconds=0.3,
         require_ready_file=True,
     )
+    scan = temp_dirs["ingest"] / "scan.pdf"
     with watching(watcher):
-        shutil.copy(source_pdf, temp_dirs["ingest"] / "scan.pdf")
+        handler = watcher.handler
+        assert handler is not None
+        shutil.copy(source_pdf, scan)
         marker = temp_dirs["ingest"] / "scan.pdf.ready.tmp"
         marker.touch()
+        assert wait_until(lambda: scan in handler.pending_files)
+        held_timers.release()
         # The PDF's check runs and finds no .ready file
         assert wait_until(lambda: ("scan.pdf", False) in readiness_checks)
+        assert wait_until(lambda: scan not in handler.pending_files)
         assert processed == []
 
+        held_timers.hold()
         marker.rename(temp_dirs["ingest"] / "scan.pdf.ready")
-
+        # The rename's event schedules the next check
+        assert wait_until(lambda: scan in handler.pending_files)
+        held_timers.release()
         assert wait_until(lambda: processed)
 
     assert processed == ["scan.pdf"]

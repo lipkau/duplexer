@@ -580,7 +580,9 @@ def test_watcher_stability_check_uses_configured_seconds(temp_dirs, tmp_path):
     )
 
 
-def test_watcher_processes_pdf_when_ready_file_arrives_later(temp_dirs, tmp_path, readiness_checks):
+def test_watcher_processes_pdf_when_ready_file_arrives_later(
+    temp_dirs, tmp_path, held_timers, readiness_checks
+):
     """Test that a .ready file created after its PDF's check still gets the PDF processed."""
     source_pdf = tmp_path / "source.pdf"
     create_test_pdf(source_pdf, ["F1", "B1"])
@@ -598,13 +600,23 @@ def test_watcher_processes_pdf_when_ready_file_arrives_later(temp_dirs, tmp_path
         require_ready_file=True,
     )
 
+    scan = temp_dirs["ingest"] / "scan.pdf"
     with watching(watcher):
-        shutil.copy(source_pdf, temp_dirs["ingest"] / "scan.pdf")
+        handler = watcher.handler
+        assert handler is not None
+        shutil.copy(source_pdf, scan)
+        assert wait_until(lambda: scan in handler.pending_files)
+        held_timers.release()
         # The PDF's check runs and finds no .ready file
         assert wait_until(lambda: ("scan.pdf", False) in readiness_checks)
+        assert wait_until(lambda: scan not in handler.pending_files)
         assert processed == []
 
+        held_timers.hold()
         (temp_dirs["ingest"] / "scan.pdf.ready").touch()
+        # The .ready file's event schedules the next check
+        assert wait_until(lambda: scan in handler.pending_files)
+        held_timers.release()
         assert wait_until(lambda: processed)
 
     assert processed == ["scan.pdf"]
@@ -868,28 +880,23 @@ def test_watch_returns_after_the_running_file(temp_dirs, tmp_path):
         heartbeat_file=heartbeat,
     )
 
-    def watch():
-        watcher.watch()
-        events.append("watch returned")
+    with watching(watcher) as watcher_thread:
+        try:
+            assert heartbeat.exists()
+            create_test_pdf(first, ["F1", "B1"])
+            assert started.wait(timeout=10)
 
-    watcher_thread = Thread(target=watch, daemon=True)
-    watcher_thread.start()
-    try:
-        assert wait_until(heartbeat.exists)  # the first beat comes once the observer is watching
-        create_test_pdf(first, ["F1", "B1"])
-        assert started.wait(timeout=10)
+            watcher.stop()
+            # The heartbeat goes when the watch loop has woken up and is shutting down.
+            assert wait_until(lambda: not heartbeat.exists())
+            watcher_thread.join(timeout=0.5)
+            assert watcher_thread.is_alive()
+        finally:
+            release.set()
 
-        watcher.stop()
-        # The heartbeat goes when the watch loop has woken up and is shutting down.
-        assert wait_until(lambda: not heartbeat.exists())
-        watcher_thread.join(timeout=0.5)
-        assert watcher_thread.is_alive()
-    finally:
-        release.set()
-
-    watcher_thread.join(timeout=5)
-    assert not watcher_thread.is_alive()
-    assert events == ["start first.pdf", "end first.pdf", "watch returned"]
+        watcher_thread.join(timeout=5)
+        assert not watcher_thread.is_alive()
+    assert events == ["start first.pdf", "end first.pdf"]
 
 
 def test_watcher_stop_lets_no_check_start_a_file(temp_dirs, monkeypatch):
