@@ -91,8 +91,8 @@ class ProcessingHandler(FileSystemEventHandler):
     def on_moved(self, event: FileSystemEvent) -> None:
         """Handle a rename inside the watched folder, such as `scan.pdf.part` to `scan.pdf`.
 
-        watchdog reports a file moved in from outside as created; only renames within the folder
-        arrive here.
+        A file moved in from outside the folder arrives as a creation on Linux, so only renames
+        within the folder are queued here.
         """
         if event.is_directory:
             return
