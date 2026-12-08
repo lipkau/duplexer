@@ -20,3 +20,5 @@ node_modules/
 dev/
 *.pdf
 *.pdf.ready
+# docker compose reads it from here; it may hold secrets
+/.env
