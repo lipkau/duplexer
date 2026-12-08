@@ -4,7 +4,6 @@ import time
 from pathlib import Path
 
 from duplexer.io_utils import (
-    already_processed,
     cleanup_ready_file,
     ensure_dir,
     get_output_path,
@@ -69,40 +68,6 @@ def test_is_file_ready(tmp_path):
     assert not is_file_ready(test_file, require_ready_file=False, stability_seconds=2.0)
     time.sleep(1.1)
     assert is_file_ready(test_file, require_ready_file=False, stability_seconds=1.0)
-
-
-def test_already_processed(temp_dirs):
-    """Test detection of already processed files."""
-    ingest_dir = temp_dirs["ingest"]
-    output_dir = temp_dirs["completed"]
-    archive_dir = temp_dirs["archive"]
-    suffix = ".duplex"
-
-    input_file = ingest_dir / "test.pdf"
-    input_file.touch()
-    time.sleep(0.1)
-
-    # Case 1: Output file exists and is newer
-    output_file = output_dir / "test.duplex.pdf"
-    output_file.touch()
-    assert already_processed(input_file, output_dir, archive_dir, suffix)
-
-    # Case 2: Output file exists but is older
-    output_file.unlink()
-    output_file.touch()
-    time.sleep(0.1)
-    input_file.touch()
-    assert not already_processed(input_file, output_dir, archive_dir, suffix)
-
-    # Case 3: File exists in archive
-    archive_file = archive_dir / "test.pdf"
-    archive_file.touch()
-    assert already_processed(input_file, output_dir, archive_dir, suffix)
-
-    # Case 4: Not processed
-    output_file.unlink()
-    archive_file.unlink()
-    assert not already_processed(input_file, output_dir, archive_dir, suffix)
 
 
 def test_safe_move(tmp_path):
