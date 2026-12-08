@@ -8,10 +8,11 @@ from contextlib import contextmanager
 from pathlib import Path
 from threading import Event, Thread
 
+import pytest
 from watchdog.events import FileMovedEvent
 
 from conftest import create_test_pdf
-from duplexer.watcher import FileWatcher, ProcessingHandler
+from duplexer.watcher import FileWatcher, ProcessingHandler, _is_watching
 
 
 @contextmanager
@@ -1072,3 +1073,149 @@ def test_handler_shutdown_waits_for_the_running_file_and_cancels_pending_checks(
     handler._mark_pending(pending)  # as an event that arrives after shutdown
     assert handler.pending_files == {}
     assert events == ["start a.pdf", "end a.pdf"]
+
+
+def _watch_in_background(watcher: FileWatcher) -> Thread:
+    thread = Thread(target=watcher.watch, daemon=True)
+    thread.start()
+    return thread
+
+
+def test_watcher_beats_while_watching_and_stops_after_stop(temp_dirs, tmp_path):
+    """Test that the heartbeat file keeps being touched while watching, and is gone after stop()."""
+    heartbeat = tmp_path / "duplexer.alive"
+    watcher = FileWatcher(
+        input_dir=temp_dirs["ingest"],
+        process_callback=lambda path: None,
+        heartbeat_file=heartbeat,
+    )
+    thread = _watch_in_background(watcher)
+    try:
+        assert _wait_until(heartbeat.exists)
+        first_beat = heartbeat.stat().st_mtime_ns
+        assert _wait_until(
+            lambda: heartbeat.exists() and heartbeat.stat().st_mtime_ns > first_beat, timeout=5
+        )
+    finally:
+        watcher.stop()
+        thread.join(timeout=5)
+    assert not thread.is_alive()
+    assert not heartbeat.exists()
+
+
+@pytest.mark.parametrize("dies", ["observer", "emitter"])
+def test_watcher_stops_beating_when_it_receives_no_more_events(temp_dirs, tmp_path, dies):
+    """Test that a watcher whose observer or emitter has ended no longer looks alive.
+
+    An emitter ends on its own when the watched directory is removed, while the observer's own
+    thread keeps running.
+    """
+    heartbeat = tmp_path / "duplexer.alive"
+    watcher = FileWatcher(
+        input_dir=temp_dirs["ingest"],
+        process_callback=lambda path: None,
+        heartbeat_file=heartbeat,
+    )
+    thread = _watch_in_background(watcher)
+    try:
+        assert _wait_until(heartbeat.exists)
+        assert watcher.observer is not None
+        threads = [watcher.observer] if dies == "observer" else list(watcher.observer.emitters)
+        assert threads
+        for dying in threads:
+            dying.stop()
+            dying.join(timeout=5)
+        # A beat already under way may still land; after that, the main loop must not touch it.
+        time.sleep(1.2)
+        last_beat = heartbeat.stat().st_mtime_ns
+        time.sleep(2.2)
+        assert heartbeat.stat().st_mtime_ns == last_beat
+    finally:
+        watcher.stop()
+        thread.join(timeout=5)
+
+
+def test_watcher_stops_beating_when_its_emitter_dies_during_the_startup_wait(temp_dirs, tmp_path):
+    """Test that the startup wait for waiting files beats, but only while events are delivered."""
+    heartbeat = tmp_path / "duplexer.alive"
+    create_test_pdf(temp_dirs["ingest"] / "scan.pdf", ["F1", "B1"])
+    watcher = FileWatcher(
+        input_dir=temp_dirs["ingest"],
+        process_callback=lambda path: None,
+        stability_seconds=30,
+        heartbeat_file=heartbeat,
+    )
+    thread = _watch_in_background(watcher)
+    try:
+        assert _wait_until(heartbeat.exists)
+        first_beat = heartbeat.stat().st_mtime_ns
+        # Still within the 30-second wait, so these beats come from it.
+        assert _wait_until(lambda: heartbeat.stat().st_mtime_ns > first_beat)
+        assert watcher.observer is not None
+        for emitter in list(watcher.observer.emitters):
+            emitter.stop()
+            emitter.join(timeout=5)
+        time.sleep(0.5)
+        last_beat = heartbeat.stat().st_mtime_ns
+        time.sleep(1.5)
+        assert heartbeat.stat().st_mtime_ns == last_beat
+    finally:
+        watcher.stop()
+        thread.join(timeout=5)
+
+
+def test_watcher_stops_beating_while_event_handling_is_stuck(temp_dirs, tmp_path):
+    """Test that the heartbeat stops while event handling holds the handler's lock, and resumes."""
+    heartbeat = tmp_path / "duplexer.alive"
+    watcher = FileWatcher(
+        input_dir=temp_dirs["ingest"],
+        process_callback=lambda path: None,
+        heartbeat_file=heartbeat,
+    )
+    thread = _watch_in_background(watcher)
+    try:
+        assert _wait_until(heartbeat.exists)
+        assert watcher.handler is not None
+        with watcher.handler.pending_lock:  # as a handler stuck in a stat call would hold it
+            time.sleep(1.2)
+            last_beat = heartbeat.stat().st_mtime_ns
+            time.sleep(2.5)
+            assert heartbeat.stat().st_mtime_ns == last_beat
+        assert _wait_until(lambda: heartbeat.stat().st_mtime_ns > last_beat, timeout=5)
+    finally:
+        watcher.stop()
+        thread.join(timeout=5)
+
+
+def test_is_watching_survives_a_stop_while_it_checks_the_emitters():
+    """Test the check against a stop signal that clears the emitters in the middle of it."""
+
+    class Emitter:
+        def is_alive(self) -> bool:
+            observer.emitters.clear()  # as observer.stop() does, from the signal handler
+            return True
+
+    class Observer:
+        def __init__(self):
+            self.emitters = {Emitter(), Emitter()}
+
+        def is_alive(self) -> bool:
+            return True
+
+    observer = Observer()
+    assert _is_watching(observer)  # type: ignore[arg-type]
+
+
+def test_scan_once_writes_no_heartbeat(temp_dirs, tmp_path):
+    """Test that `--once` leaves no heartbeat behind: it isn't a long-running watcher."""
+    heartbeat = tmp_path / "duplexer.alive"
+    create_test_pdf(temp_dirs["ingest"] / "scan.pdf", ["F1", "B1"])
+    watcher = FileWatcher(
+        input_dir=temp_dirs["ingest"],
+        process_callback=lambda path: None,
+        stability_seconds=0.2,
+        heartbeat_file=heartbeat,
+    )
+
+    assert watcher.scan_once() == 1
+    assert not heartbeat.exists()

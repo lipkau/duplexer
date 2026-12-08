@@ -113,6 +113,20 @@ docker run -d \
   ghcr.io/lipkau/duplexer:latest
 ```
 
+### Health Check
+
+The image's health check reports the container healthy while `/ingest` and `/completed` are
+directories and `/tmp/duplexer.alive` was touched in the last 30 seconds. The watcher touches that
+file about once a second while watchdog's observer thread and its emitter threads are alive and the
+lock that its file checks share comes free within a second, and removes it when it stops. So the
+container turns unhealthy, after the check's retries, when the watcher has stopped, its loop hangs,
+the observer or an emitter thread has ended, or a file check hangs while holding that lock, such as
+on a hung filesystem. Not detected: a stall elsewhere, such as in a file check outside that lock,
+and the end of the inotify reader thread that watchdog runs inside an emitter on Linux, since
+checking it would rely on watchdog's internals. Files found at startup are processed on the
+watcher's loop, so one that takes more than about two minutes shows the container as unhealthy until
+it is done. `/tmp` must be writable; with `read_only: true`, mount a `tmpfs` there.
+
 ## Integration with paperless-ngx
 
 See [`docker-compose.examples.md`](docker-compose.examples.md) for Docker Compose setup with paperless-ngx.

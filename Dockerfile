@@ -51,9 +51,9 @@ ENV SCAN_GLOB=*.pdf \
   OUTPUT_SUFFIX=.duplex \
   REQUIRE_READY_FILE=false
 
-# Health check
+# Healthy while /ingest and /completed exist and the watcher beats; see the README
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
-  CMD python -c "import sys; import os; from pathlib import Path; sys.exit(0 if Path('/ingest').is_dir() and Path('/completed').is_dir() else 1)"
+  CMD ["python", "-m", "duplexer.healthcheck"]
 
 # Run watcher by default
 ENTRYPOINT ["python", "-m", "duplexer"]
