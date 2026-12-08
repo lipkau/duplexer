@@ -110,7 +110,7 @@ def process_pdf_file(
 
     Errors are logged, and an input that can't be interleaved or published is moved to
     `failed_dir`. One left in place after its output was recorded, such as when archiving fails,
-    is finished on the next attempt without being published twice.
+    is retried without being published twice.
     """
     logger.info(f"Processing: {file_path.name}")
 
