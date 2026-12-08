@@ -2,6 +2,8 @@
 
 import json
 import logging
+import os
+import secrets
 import threading
 import time
 from dataclasses import dataclass
@@ -106,6 +108,23 @@ def free_path(path: Path) -> Path:
         candidate = path.with_name(f"{path.stem}_{counter}{path.suffix}")
         counter += 1
     return candidate
+
+
+def create_temp_file(directory: Path, suffix: str) -> Path:
+    """Create an empty file with a unique name in `directory` and return its path.
+
+    The file gets the mode any new file gets, 0666 minus the umask. The `tempfile` module always
+    uses 0600, and the rename keeps that mode, so consumers running as another user couldn't read
+    the output.
+    """
+    while True:
+        path = directory / f"tmp{secrets.token_hex(8)}{suffix}"
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
+        except FileExistsError:
+            continue
+        os.close(fd)
+        return path
 
 
 # Scans are processed in parallel, one watcher thread each. Two moves that choose a free name at the

@@ -4,7 +4,6 @@ import logging
 import math
 import os
 import sys
-import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -15,6 +14,7 @@ from duplexer.healthcheck import HEARTBEAT_FILE
 from duplexer.interleave import DuplexError, InvalidPageCountError, interleave_duplex
 from duplexer.io_utils import (
     cleanup_ready_file,
+    create_temp_file,
     ensure_dir,
     get_output_path,
     move_to_free_path,
@@ -129,10 +129,7 @@ def process_pdf_file(
     # output_dir and would pick up an empty or half-written ".pdf".
     tmp_path = None
     try:
-        with tempfile.NamedTemporaryFile(
-            mode="wb", suffix=".pdf.part", delete=False, dir=output_dir
-        ) as tmp_file:
-            tmp_path = Path(tmp_file.name)
+        tmp_path = create_temp_file(output_dir, ".pdf.part")
 
         interleave_duplex(
             file_path,

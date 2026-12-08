@@ -12,6 +12,7 @@ import duplexer.io_utils
 from duplexer.cli import _publish
 from duplexer.io_utils import (
     cleanup_ready_file,
+    create_temp_file,
     ensure_dir,
     get_output_path,
     has_ready_file,
@@ -20,6 +21,19 @@ from duplexer.io_utils import (
     read_file_state,
     safe_move,
 )
+
+
+def test_create_temp_file_never_reuses_an_existing_name(tmp_path, monkeypatch):
+    existing = tmp_path / "tmptaken.pdf.part"
+    existing.write_bytes(b"earlier output")
+    names = iter(["taken", "free"])
+    monkeypatch.setattr(duplexer.io_utils.secrets, "token_hex", lambda _: next(names))
+
+    created = create_temp_file(tmp_path, ".pdf.part")
+
+    assert created == tmp_path / "tmpfree.pdf.part"
+    assert created.read_bytes() == b""
+    assert existing.read_bytes() == b"earlier output"
 
 
 def test_ensure_dir(tmp_path):

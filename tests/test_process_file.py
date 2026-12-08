@@ -1,5 +1,7 @@
 """Tests for process_pdf_file function."""
 
+import os
+import stat
 from pathlib import Path
 
 import pytest
@@ -183,6 +185,22 @@ def test_process_pdf_file_temp_output_is_not_a_pdf(temp_dirs, monkeypatch):
     assert seen["pdfs_before"] == []
     assert seen["pdfs_after"] == []
     assert list(temp_dirs["completed"].iterdir()) == [temp_dirs["completed"] / "test.duplex.pdf"]
+
+
+@pytest.mark.parametrize("umask", [0o022, 0o002, 0o077])
+def test_published_pdf_gets_the_mode_of_a_new_file(temp_dirs, umask):
+    """Consumers running as another user, such as paperless-ngx, must be able to read the output."""
+    input_pdf = temp_dirs["ingest"] / "test.pdf"
+    create_test_pdf(input_pdf, ["F1", "B1"])
+
+    previous = os.umask(umask)
+    try:
+        _process(input_pdf, temp_dirs)
+    finally:
+        os.umask(previous)
+
+    output_pdf = temp_dirs["completed"] / "test.duplex.pdf"
+    assert stat.S_IMODE(output_pdf.stat().st_mode) == 0o666 & ~umask
 
 
 def test_process_pdf_file_with_ready_file(temp_dirs):
