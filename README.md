@@ -118,8 +118,10 @@ docker run -d \
 The image's health check reports the container healthy while the watcher is alive: its loop touches
 `/tmp/duplexer.alive` every second while the directory observer runs, and the check fails once the
 file is more than 30 seconds old or missing. The file is removed when the watcher stops. A container
-whose watcher has died, hangs, or has lost its observer turns unhealthy after the check's retries.
-`/tmp` must be writable; with `read_only: true`, mount a `tmpfs` there.
+whose watcher has died, hangs, or no longer receives file events turns unhealthy after the check's
+retries. Files found at startup are processed on the watcher's loop, so one that takes more than
+about two minutes shows the container as unhealthy until it is done. `/tmp` must be writable; with
+`read_only: true`, mount a `tmpfs` there.
 
 ## Integration with paperless-ngx
 

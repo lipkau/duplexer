@@ -49,6 +49,16 @@ def _forget_if_left(
     return identity_after is not None
 
 
+def _is_watching(observer: BaseObserver) -> bool:
+    """Return True while the observer still delivers events.
+
+    Its emitter threads read the filesystem and its own thread dispatches what they read; an
+    emitter ends on its own, for example when the watched directory is removed.
+    """
+    emitters = observer.emitters
+    return observer.is_alive() and bool(emitters) and all(e.is_alive() for e in emitters)
+
+
 class ProcessingHandler(FileSystemEventHandler):
     """Watchdog event handler for processing files."""
 
@@ -427,8 +437,8 @@ class FileWatcher:
                 self._beat()
 
             while self.running:
-                # A dead observer sees no new files, so the watcher isn't alive without it.
-                if observer.is_alive():
+                # An observer that delivers no events sees no new files, so the watcher isn't alive.
+                if _is_watching(observer):
                     self._beat()
                 time.sleep(1)
         except KeyboardInterrupt:

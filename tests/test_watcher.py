@@ -8,6 +8,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from threading import Event, Thread
 
+import pytest
 from watchdog.events import FileMovedEvent
 
 from conftest import create_test_pdf
@@ -1089,21 +1090,26 @@ def test_watcher_beats_while_watching_and_stops_after_stop(temp_dirs, tmp_path):
         heartbeat_file=heartbeat,
     )
     thread = _watch_in_background(watcher)
-
-    assert _wait_until(heartbeat.exists)
-    first_beat = heartbeat.stat().st_mtime_ns
-    assert _wait_until(
-        lambda: heartbeat.exists() and heartbeat.stat().st_mtime_ns > first_beat, timeout=5
-    )
-
-    watcher.stop()
-    thread.join(timeout=5)
+    try:
+        assert _wait_until(heartbeat.exists)
+        first_beat = heartbeat.stat().st_mtime_ns
+        assert _wait_until(
+            lambda: heartbeat.exists() and heartbeat.stat().st_mtime_ns > first_beat, timeout=5
+        )
+    finally:
+        watcher.stop()
+        thread.join(timeout=5)
     assert not thread.is_alive()
     assert not heartbeat.exists()
 
 
-def test_watcher_stops_beating_when_its_observer_dies(temp_dirs, tmp_path):
-    """Test that a watcher whose observer has died no longer looks alive to the health check."""
+@pytest.mark.parametrize("dies", ["observer", "emitter"])
+def test_watcher_stops_beating_when_it_receives_no_more_events(temp_dirs, tmp_path, dies):
+    """Test that a watcher whose observer or emitter has ended no longer looks alive.
+
+    An emitter ends on its own when the watched directory is removed, while the observer's own
+    thread keeps running.
+    """
     heartbeat = tmp_path / "duplexer.alive"
     watcher = FileWatcher(
         input_dir=temp_dirs["ingest"],
@@ -1114,8 +1120,11 @@ def test_watcher_stops_beating_when_its_observer_dies(temp_dirs, tmp_path):
     try:
         assert _wait_until(heartbeat.exists)
         assert watcher.observer is not None
-        watcher.observer.stop()
-        watcher.observer.join(timeout=5)
+        threads = [watcher.observer] if dies == "observer" else list(watcher.observer.emitters)
+        assert threads
+        for dying in threads:
+            dying.stop()
+            dying.join(timeout=5)
         # A beat already under way may still land; after that, the main loop must not touch it.
         time.sleep(1.2)
         last_beat = heartbeat.stat().st_mtime_ns
