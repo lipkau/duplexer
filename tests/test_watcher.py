@@ -1,5 +1,6 @@
 """Tests for directory watcher and file processing integration."""
 
+import os
 import shutil
 import time
 from pathlib import Path
@@ -730,3 +731,79 @@ def test_handler_processes_a_reused_name_after_a_stuck_file_was_renamed(temp_dir
     time.sleep(0.5)
 
     assert processed == ["scan.pdf", "scan.pdf"]
+
+
+def test_watcher_processes_a_file_that_settles_after_startup(temp_dirs, monkeypatch):
+    """Test that a file still being written at startup is processed without a further event."""
+    import duplexer.io_utils
+
+    scan = temp_dirs["ingest"] / "scan.pdf"
+    create_test_pdf(scan, ["F1", "B1"])  # its events happen before the watcher starts
+
+    # The first check finds the upload still in progress, however long the watcher took to start.
+    real_is_file_ready = duplexer.io_utils.is_file_ready
+    checks: list[Path] = []
+
+    def is_file_ready(file_path: Path, *args) -> bool:
+        checks.append(file_path)
+        return len(checks) > 1 and real_is_file_ready(file_path, *args)
+
+    monkeypatch.setattr(duplexer.io_utils, "is_file_ready", is_file_ready)
+
+    processed: list[str] = []
+    watcher = FileWatcher(
+        input_dir=temp_dirs["ingest"],
+        process_callback=lambda path: processed.append(path.name),
+        pattern="*.pdf",
+        stability_seconds=0.1,
+        use_polling=False,
+    )
+    watcher_thread = Thread(target=watcher.watch, daemon=True)
+    watcher_thread.start()
+    deadline = time.time() + 3.0
+    while not processed and time.time() < deadline:
+        time.sleep(0.05)
+    watcher.stop()
+    watcher_thread.join(timeout=3.0)
+
+    assert processed == ["scan.pdf"]
+
+
+def test_handler_leaves_a_path_alone_that_is_no_longer_a_file(temp_dirs):
+    """Test that a queued path replaced by a directory isn't processed."""
+    scan = temp_dirs["ingest"] / "scan.pdf"
+    scan.mkdir()
+    an_hour_ago = time.time() - 3600
+    os.utime(scan, (an_hour_ago, an_hour_ago))  # stable, if it were a file
+
+    processed: list[str] = []
+    handler = ProcessingHandler(
+        pattern="*.pdf",
+        process_callback=lambda path: processed.append(path.name),
+        require_ready_file=False,
+        stability_seconds=0.05,
+    )
+    handler._check_file_ready(scan)  # as the queued check would, once it fires
+
+    assert processed == []
+    assert handler.pending_files == {}
+
+
+def test_watcher_leaves_a_directory_matching_the_pattern_alone(temp_dirs):
+    """Test that a directory named like a PDF isn't processed."""
+    folder = temp_dirs["ingest"] / "folder.pdf"
+    folder.mkdir()
+    create_test_pdf(folder / "inside.pdf", ["F1", "B1"])
+    an_hour_ago = time.time() - 3600
+    os.utime(folder, (an_hour_ago, an_hour_ago))  # stable, if it were a file
+
+    processed: list[str] = []
+    watcher = FileWatcher(
+        input_dir=temp_dirs["ingest"],
+        process_callback=lambda path: processed.append(path.name),
+        pattern="*.pdf",
+        stability_seconds=0.05,
+    )
+
+    assert watcher.scan_once() == 0
+    assert processed == []

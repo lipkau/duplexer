@@ -381,7 +381,11 @@ def create_process_callback(
 
 
 @cli.command()
-@click.option("--once", is_flag=True, help="Process existing files once and exit")
+@click.option(
+    "--once",
+    is_flag=True,
+    help="Process the files that are ready now and exit; files not ready yet wait for the next run",
+)
 @click.option("--stability-seconds", type=float, help="File stability wait time")
 @click.option("--pattern", type=str, help="File pattern to watch (e.g., '*.pdf')")
 @click.option("--require-ready-file", type=bool, help="Require .ready sidecar file")
