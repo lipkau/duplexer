@@ -12,7 +12,7 @@ import pytest
 from watchdog.events import FileMovedEvent
 
 from conftest import create_test_pdf
-from duplexer.watcher import FileWatcher, ProcessingHandler
+from duplexer.watcher import FileWatcher, ProcessingHandler, _is_watching
 
 
 @contextmanager
@@ -1136,7 +1136,7 @@ def test_watcher_stops_beating_when_it_receives_no_more_events(temp_dirs, tmp_pa
 
 
 def test_watcher_stops_beating_when_its_emitter_dies_during_the_startup_wait(temp_dirs, tmp_path):
-    """Test that the startup wait for waiting files beats only while events are delivered."""
+    """Test that the startup wait for waiting files beats, but only while events are delivered."""
     heartbeat = tmp_path / "duplexer.alive"
     create_test_pdf(temp_dirs["ingest"] / "scan.pdf", ["F1", "B1"])
     watcher = FileWatcher(
@@ -1148,6 +1148,9 @@ def test_watcher_stops_beating_when_its_emitter_dies_during_the_startup_wait(tem
     thread = _watch_in_background(watcher)
     try:
         assert _wait_until(heartbeat.exists)
+        first_beat = heartbeat.stat().st_mtime_ns
+        # Still within the 30-second wait, so these beats come from it.
+        assert _wait_until(lambda: heartbeat.stat().st_mtime_ns > first_beat)
         assert watcher.observer is not None
         for emitter in list(watcher.observer.emitters):
             emitter.stop()
@@ -1182,6 +1185,25 @@ def test_watcher_stops_beating_while_event_handling_is_stuck(temp_dirs, tmp_path
     finally:
         watcher.stop()
         thread.join(timeout=5)
+
+
+def test_is_watching_survives_a_stop_while_it_checks_the_emitters():
+    """Test the check against a stop signal that clears the emitters in the middle of it."""
+
+    class Emitter:
+        def is_alive(self) -> bool:
+            observer.emitters.clear()  # as observer.stop() does, from the signal handler
+            return True
+
+    class Observer:
+        def __init__(self):
+            self.emitters = {Emitter(), Emitter()}
+
+        def is_alive(self) -> bool:
+            return True
+
+    observer = Observer()
+    assert _is_watching(observer)  # type: ignore[arg-type]
 
 
 def test_scan_once_writes_no_heartbeat(temp_dirs, tmp_path):

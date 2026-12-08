@@ -116,12 +116,12 @@ docker run -d \
 ### Health Check
 
 The image's health check reports the container healthy while `/ingest` and `/completed` are
-directories and the watcher is alive. The watcher's loop touches `/tmp/duplexer.alive` every second
-while its directory observer runs and its file checks aren't stuck; the check fails once the file is
-more than 30 seconds old or missing. The file is removed when the watcher stops. So a container
-turns unhealthy, after the check's retries, when the watcher has stopped, its loop hangs, its
-observer no longer receives file events, or a file check hangs, such as on a hung filesystem. Files
-found at startup are processed on the watcher's loop, so one that takes more than
+directories and `/tmp/duplexer.alive` was touched in the last 30 seconds. The watcher touches that
+file about once a second while its directory observer's threads are alive and the lock that its file
+checks share comes free within a second, and removes it when it stops. So the container turns
+unhealthy, after the check's retries, when the watcher has stopped, its loop hangs, its observer's
+threads have ended, or a file check hangs while holding that lock, such as on a hung filesystem. A
+stall elsewhere, such as in a file check outside that lock, isn't detected. Files found at startup are processed on the watcher's loop, so one that takes more than
 about two minutes shows the container as unhealthy until it is done. `/tmp` must be writable; with
 `read_only: true`, mount a `tmpfs` there.
 
