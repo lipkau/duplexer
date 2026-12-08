@@ -17,7 +17,7 @@ on:
 # Pull requests cancel superseded runs. Releases promote the image built on main, so runs on
 # main wait for each other: the release check plans the version the image reports, and it must
 # see the previous run's release tag. A newer pending run replaces an older one; its release
-# includes the older changes.
+# includes the older changes. So rerun only the newest run: an older one would replace it.
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -28,7 +28,7 @@ permissions:
 jobs:
   release-check:
     name: Classify release changes
-    uses: lipkau/gh-tools/.github/workflows/release-check.yml@b0f3fb73df9461b848ac43425d0ea9a90a84926c # TODO(#68): container-image release with the version output
+    uses: lipkau/gh-tools/.github/workflows/release-check.yml@4cc7184069506a6bf7a048bbd6a991d2d3bfdd86 # TODO(#68): container-image release with the version output
     permissions:
       contents: read
       pull-requests: read
@@ -126,7 +126,7 @@ jobs:
     outputs:
       digest: ${{ steps.image.outputs.digest }}
     steps:
-      - uses: lipkau/gh-tools/actions/container-image@b0f3fb73df9461b848ac43425d0ea9a90a84926c # TODO(#68): container-image release with the version output
+      - uses: lipkau/gh-tools/actions/container-image@4cc7184069506a6bf7a048bbd6a991d2d3bfdd86 # TODO(#68): container-image release with the version output
         id: image
         with:
           latest: main
@@ -136,7 +136,7 @@ jobs:
     name: Release image
     if: github.ref == 'refs/heads/main'
     needs: [image, release-check]
-    uses: lipkau/gh-tools/.github/workflows/release-container.yml@b0f3fb73df9461b848ac43425d0ea9a90a84926c # TODO(#68): container-image release with the version output
+    uses: lipkau/gh-tools/.github/workflows/release-container.yml@4cc7184069506a6bf7a048bbd6a991d2d3bfdd86 # TODO(#68): container-image release with the version output
     permissions:
       contents: write
       packages: write
