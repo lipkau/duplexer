@@ -182,8 +182,9 @@ class ProcessingHandler(FileSystemEventHandler):
     def _check_file_ready(self, file_path: Path, earlier: FileState | None = None) -> None:
         """Check if a file is ready and process it.
 
-        `earlier` is the file's state read at least one stability interval ago. Without it, the
-        file is checked again after another interval unless it has a ready file.
+        `earlier` is the file's state read at least one stability interval ago. Without it, a file
+        that needs to be stable is checked again after another interval; in ready-file mode only
+        the `.ready` file counts.
         """
         from duplexer.io_utils import is_file_ready
 

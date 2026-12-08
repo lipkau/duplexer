@@ -185,7 +185,7 @@ def safe_move(source: Path, dest_dir: Path) -> Path | None:
     """
     Move `source` into `dest_dir`, numbering the name if it is taken.
 
-    Return where it landed, or None if the move failed; a failure is logged, not raised.
+    Return where it landed, or None, with the error logged, if the move fails.
     """
     ensure_dir(dest_dir)
     try:

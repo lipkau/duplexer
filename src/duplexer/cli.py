@@ -108,7 +108,7 @@ def process_pdf_file(
     """
     Process a single PDF file for duplex interleaving.
 
-    Never raises: errors are logged, and an input that fails goes to `failed_dir`.
+    An input that fails is logged and moved to `failed_dir`.
     """
     logger.info(f"Processing: {file_path.name}")
 
@@ -266,7 +266,6 @@ def log_watch_config(
     failed_dir: Path,
     config: WatchConfig,
 ) -> None:
-    """Log the watch configuration for user visibility."""
     logger.info("=== Duplexer Configuration ===")
     logger.info(f"Input directory: {input_dir}")
     logger.info(f"Output directory: {output_dir}")
