@@ -106,11 +106,9 @@ def process_pdf_file(
     insert_blank_lastback: bool,
 ) -> None:
     """
-    Process a single PDF file for duplex interleaving.
-
-    Errors are logged, and an input that can't be interleaved or published is moved to
-    `failed_dir`. One left in place after its output was recorded, such as when archiving fails,
-    is retried without being published twice.
+    Errors are logged. A new run that fails moves the input to `failed_dir`. A run whose output was
+    already recorded stays in place if it can't be finished, and is retried without being
+    published twice.
     """
     logger.info(f"Processing: {file_path.name}")
 
