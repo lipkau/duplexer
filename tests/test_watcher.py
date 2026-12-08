@@ -807,3 +807,106 @@ def test_watcher_leaves_a_directory_matching_the_pattern_alone(temp_dirs):
 
     assert watcher.scan_once() == 0
     assert processed == []
+
+
+def _wait_until(condition, timeout: float = 3.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if condition():
+            return True
+        time.sleep(0.01)
+    return False
+
+
+def test_watch_returns_after_the_running_file_and_cancels_pending_ones(temp_dirs):
+    """Test that a stop lets the file being processed finish, and starts no other file."""
+    from threading import Event
+
+    first = temp_dirs["ingest"] / "first.pdf"
+    second = temp_dirs["ingest"] / "second.pdf"
+    started = Event()
+    release = Event()
+    events: list[str] = []
+
+    def callback(path: Path):
+        events.append(f"start {path.name}")
+        started.set()
+        release.wait(timeout=5)
+        events.append(f"end {path.name}")
+
+    watcher = FileWatcher(
+        input_dir=temp_dirs["ingest"],
+        process_callback=callback,
+        pattern="*.pdf",
+        stability_seconds=0.5,
+        use_polling=False,
+    )
+
+    def watch():
+        watcher.watch()
+        events.append("watch returned")
+
+    watcher_thread = Thread(target=watch, daemon=True)
+    watcher_thread.start()
+    try:
+        assert _wait_until(lambda: watcher.observer is not None and watcher.observer.is_alive())
+        create_test_pdf(first, ["F1", "B1"])
+        assert started.wait(timeout=5)
+
+        create_test_pdf(second, ["F1", "B1"])
+        time.sleep(0.1)  # its event arrives; its check is due 0.5s after it was written
+        watcher.stop()
+        time.sleep(1.0)  # past that check, and past the watch loop's next wake-up
+        assert watcher_thread.is_alive()
+    finally:
+        release.set()
+
+    watcher_thread.join(timeout=5)
+    assert not watcher_thread.is_alive()
+    time.sleep(1.0)
+    assert events == ["start first.pdf", "end first.pdf", "watch returned"]
+
+
+def test_handler_shutdown_waits_for_the_running_file_and_starts_no_other(temp_dirs):
+    """Test that after a stop, neither a check already due nor a pending one processes a file."""
+    from threading import Event
+
+    first, due, pending = (temp_dirs["ingest"] / f"{name}.pdf" for name in ("a", "b", "c"))
+    for path in (first, due, pending):
+        create_test_pdf(path, ["F1", "B1"])
+    time.sleep(0.1)  # all stable
+    started = Event()
+    release = Event()
+    events: list[str] = []
+
+    def callback(path: Path):
+        events.append(f"start {path.name}")
+        started.set()
+        release.wait(timeout=5)
+        events.append(f"end {path.name}")
+
+    handler = ProcessingHandler(
+        pattern="*.pdf",
+        process_callback=callback,
+        require_ready_file=False,
+        stability_seconds=0.05,
+    )
+    Thread(target=handler._check_file_ready, args=(first,), daemon=True).start()
+    assert started.wait(timeout=5)
+    handler.stability_seconds = 0.3
+    handler._mark_pending(pending)
+
+    handler.stop_new_checks()
+    handler._check_file_ready(due)  # as a timer that fired just after the stop
+    stopper = Thread(target=handler.shutdown, daemon=True)
+    stopper.start()
+    try:
+        time.sleep(0.6)  # past the pending file's check
+        assert stopper.is_alive()
+    finally:
+        release.set()
+
+    stopper.join(timeout=5)
+    assert not stopper.is_alive()
+    time.sleep(0.5)
+    assert events == ["start a.pdf", "end a.pdf"]
