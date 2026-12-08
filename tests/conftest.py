@@ -1,11 +1,137 @@
 """Test fixtures and utilities."""
 
+import os
+import threading
+import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
 from pypdf import PdfReader, PdfWriter
 from reportlab.lib.pagesizes import letter
 from reportlab.pdfgen import canvas
+
+import duplexer.io_utils
+import duplexer.watcher
+from duplexer.io_utils import FileState
+from duplexer.watcher import FileWatcher, ProcessingHandler
+
+
+def wait_until(condition: Callable[[], object], timeout: float = 5.0) -> bool:
+    """Poll `condition` until it holds or `timeout` seconds pass, and return whether it held.
+
+    Tests wait through this rather than sleep for a fixed time, so they don't fail on a slow runner
+    or wait longer than needed on a fast one. Waiting for something that shouldn't happen, give it
+    a short timeout.
+    """
+    deadline = time.monotonic() + timeout
+    while not condition():
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.01)
+    return True
+
+
+@contextmanager
+def watching(watcher: FileWatcher) -> Iterator[threading.Thread]:
+    """Run `watcher.watch()` on a thread, from when it has listed the files waiting at startup.
+
+    From then on, a file the test creates reaches the watcher only through the observer's events,
+    which the observer delivers from before that list.
+    """
+    listed = threading.Event()
+    list_files = watcher._matching_files
+
+    def matching_files() -> list[Path]:
+        files = list_files()
+        listed.set()
+        return files
+
+    watcher._matching_files = matching_files
+    thread = threading.Thread(target=watcher.watch, daemon=True)
+    thread.start()
+    try:
+        assert listed.wait(timeout=5)
+        yield thread
+    finally:
+        watcher.stop()
+        thread.join(timeout=5)
+
+
+class HeldTimers:
+    """The watcher's check timers, held back while the test holds them."""
+
+    def __init__(self) -> None:
+        self.timers: list[threading.Timer] = []  # every timer held, in order
+        self._waiting: list[threading.Timer] = []
+        self._holding = True
+        self._lock = threading.Lock()
+
+    def add(self, timer: threading.Timer) -> None:
+        with self._lock:
+            if self._holding:
+                self.timers.append(timer)
+                self._waiting.append(timer)
+                return
+        threading.Thread.start(timer)
+
+    def hold(self) -> None:
+        """Hold the timers created from now on, until `release()`."""
+        with self._lock:
+            self._holding = True
+
+    def release(self) -> None:
+        """Start the held timers, and new ones as usual from now on."""
+        with self._lock:
+            self._holding = False
+            waiting, self._waiting = self._waiting, []
+        for timer in waiting:
+            threading.Thread.start(timer)
+
+
+@pytest.fixture
+def held_timers(monkeypatch) -> HeldTimers:
+    """Keep the watcher's checks from running until the test calls `release()`.
+
+    Changes the test makes meanwhile can only replace checks, never race one that is due.
+    """
+    held = HeldTimers()
+
+    class HeldTimer(threading.Timer):
+        def start(self) -> None:
+            held.add(self)
+
+    monkeypatch.setattr(duplexer.watcher.threading, "Timer", HeldTimer)
+    return held
+
+
+def touch_and_wait_until_seen(handler: ProcessingHandler, path: Path) -> None:
+    """Give `path` a new modification time, then wait until a check against it is scheduled."""
+    touched = path.stat().st_mtime_ns + 1_000_000_000
+    os.utime(path, ns=(touched, touched))
+
+    def check_scheduled() -> bool:
+        timer = handler.pending_files.get(path)
+        state = tuple(timer.args)[1] if timer is not None else None
+        return isinstance(state, FileState) and state.mtime_ns == touched
+
+    assert wait_until(check_scheduled)
+
+
+@pytest.fixture
+def readiness_checks(monkeypatch) -> list[tuple[str, bool]]:
+    """Record each readiness check the watcher makes, as (file name, result), in order."""
+    real_is_file_ready = duplexer.io_utils.is_file_ready
+    checks: list[tuple[str, bool]] = []
+
+    def is_file_ready(file_path: Path, *args) -> bool:
+        ready = real_is_file_ready(file_path, *args)
+        checks.append((file_path.name, ready))
+        return ready
+
+    monkeypatch.setattr(duplexer.io_utils, "is_file_ready", is_file_ready)
+    return checks
 
 
 def create_labeled_page(width: float, height: float, label: str) -> PdfWriter:
