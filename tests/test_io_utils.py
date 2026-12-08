@@ -156,7 +156,8 @@ def test_two_moves_to_the_same_name_at_the_same_time_keep_both_files(tmp_path, m
         def move_file(self, target):
             if self == first:
                 first_is_moving.set()
-                release_first.wait(5)
+                if not release_first.wait(5):
+                    raise TimeoutError("the second move never got to choose a name")
             return real_move(self, target)
 
         return move_file
@@ -195,9 +196,11 @@ def test_two_moves_to_the_same_name_at_the_same_time_keep_both_files(tmp_path, m
     first_move.start()
     assert first_is_moving.wait(5)
     second_move = threading.Thread(target=move, args=(second, dest_dir), daemon=True)
-    second_move.start()
-    assert second_is_choosing.wait(5)
-    release_first.set()
+    try:
+        second_move.start()
+        assert second_is_choosing.wait(5)
+    finally:
+        release_first.set()
     first_move.join(5)
     second_move.join(5)
 
