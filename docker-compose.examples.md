@@ -1,7 +1,8 @@
 # Docker Compose Examples for Duplexer
 
-`ghcr.io/lipkau/duplexer:1` follows the newest 1.x release. Pin a full version such as `1.2.3` instead to
-update only when you choose to. The README lists the [available tags](README.md#quick-start-with-docker) and the
+`ghcr.io/lipkau/duplexer:1` follows the newest 1.x release. Pin a full version from the
+[releases](https://github.com/lipkau/duplexer/releases) instead to update only when you choose to. The README lists
+the [available tags](README.md#quick-start-with-docker) and the
 [environment variables](README.md#environment-variables). The image has its own health check.
 
 ## Minimal Example
@@ -21,6 +22,11 @@ Drop a scan into `scans/`. Once it has stopped changing for 5 seconds, the inter
 and the original moves to `scans/archive/` (or to `scans/failed/` if it can't be processed):
 
 ```bash
+# Duplexer runs as UID 1000 and must be able to write to both folders.
+# Create them first: Docker would create missing ones owned by root.
+mkdir -p scans completed
+sudo chown 1000:1000 scans completed
+
 docker compose up -d
 cp scan.pdf scans/
 docker compose logs -f duplexer
@@ -50,3 +56,4 @@ services:
 ```
 
 Point the scanner's manual-duplex output at `duplex-scans/` and keep single-sided scans going to `consume/` directly.
+As in the minimal example, create `duplex-scans/` before starting and let UID 1000 write to it and to `consume/`.
