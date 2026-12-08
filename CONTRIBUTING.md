@@ -37,4 +37,5 @@ as `1.0.7.dev2+g1234567`. On `main`, the release check plans the next version fr
 labels, and CI builds it into the image before the release tags that image. Runs on `main` wait
 for each other so each plan sees the previous release. Rerun only the newest `main` run: a rerun
 of an older one replaces a newer pending run. If a release refuses an image built for another
-version, rerun all jobs of that run.
+version and its run is still the newest, rerun all its jobs; otherwise the newer run releases
+those changes.
