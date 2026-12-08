@@ -818,7 +818,7 @@ def _wait_until(condition, timeout: float = 3.0) -> bool:
     return False
 
 
-def test_watch_returns_after_the_running_file_and_cancels_pending_ones(temp_dirs):
+def test_watch_returns_after_the_running_file_and_starts_no_other(temp_dirs):
     """Test that a stop lets the file being processed finish, and starts no other file."""
     from threading import Event
 
@@ -830,15 +830,16 @@ def test_watch_returns_after_the_running_file_and_cancels_pending_ones(temp_dirs
 
     def callback(path: Path):
         events.append(f"start {path.name}")
-        started.set()
-        release.wait(timeout=5)
+        if path == first:
+            started.set()
+            release.wait(timeout=30)
         events.append(f"end {path.name}")
 
     watcher = FileWatcher(
         input_dir=temp_dirs["ingest"],
         process_callback=callback,
         pattern="*.pdf",
-        stability_seconds=0.5,
+        stability_seconds=1.0,
         use_polling=False,
     )
 
@@ -851,62 +852,88 @@ def test_watch_returns_after_the_running_file_and_cancels_pending_ones(temp_dirs
     try:
         assert _wait_until(lambda: watcher.observer is not None and watcher.observer.is_alive())
         create_test_pdf(first, ["F1", "B1"])
-        assert started.wait(timeout=5)
+        assert started.wait(timeout=10)
 
         create_test_pdf(second, ["F1", "B1"])
-        time.sleep(0.1)  # its event arrives; its check is due 0.5s after it was written
+        time.sleep(0.1)  # its event arrives; its check is due a second after it was written
         watcher.stop()
-        time.sleep(1.0)  # past that check, and past the watch loop's next wake-up
+        time.sleep(1.5)  # past that check, and past the watch loop's next wake-up
         assert watcher_thread.is_alive()
     finally:
         release.set()
 
     watcher_thread.join(timeout=5)
     assert not watcher_thread.is_alive()
-    time.sleep(1.0)
     assert events == ["start first.pdf", "end first.pdf", "watch returned"]
 
 
-def test_handler_shutdown_waits_for_the_running_file_and_starts_no_other(temp_dirs):
-    """Test that after a stop, neither a check already due nor a pending one processes a file."""
+def test_watcher_stop_lets_no_check_start_a_file(temp_dirs):
+    """Test that a check due right after a stop, before the watch loop wakes up, does nothing."""
+    scan = temp_dirs["ingest"] / "scan.pdf"
+    create_test_pdf(scan, ["F1", "B1"])
+    an_hour_ago = time.time() - 3600
+    os.utime(scan, (an_hour_ago, an_hour_ago))  # stable
+    processed: list[str] = []
+    watcher = FileWatcher(
+        input_dir=temp_dirs["ingest"],
+        process_callback=lambda path: processed.append(path.name),
+        stability_seconds=0.05,
+    )
+    handler = watcher.handler = ProcessingHandler(
+        pattern="*.pdf",
+        process_callback=watcher.process_callback,
+        require_ready_file=False,
+        stability_seconds=0.05,
+    )
+
+    watcher.stop()
+    handler._check_file_ready(scan)  # as a timer that fired just after the stop
+
+    assert processed == []
+
+
+def test_handler_shutdown_waits_for_the_running_file_and_cancels_pending_checks(temp_dirs):
+    """Test that shutdown waits for the file being processed and cancels checks not yet due."""
     from threading import Event
 
-    first, due, pending = (temp_dirs["ingest"] / f"{name}.pdf" for name in ("a", "b", "c"))
-    for path in (first, due, pending):
+    first, pending = (temp_dirs["ingest"] / f"{name}.pdf" for name in ("a", "b"))
+    an_hour_ago = time.time() - 3600
+    for path in (first, pending):
         create_test_pdf(path, ["F1", "B1"])
-    time.sleep(0.1)  # all stable
+        os.utime(path, (an_hour_ago, an_hour_ago))  # stable
     started = Event()
     release = Event()
     events: list[str] = []
 
     def callback(path: Path):
         events.append(f"start {path.name}")
-        started.set()
-        release.wait(timeout=5)
+        if path == first:
+            started.set()
+            release.wait(timeout=30)
         events.append(f"end {path.name}")
 
     handler = ProcessingHandler(
         pattern="*.pdf",
         process_callback=callback,
         require_ready_file=False,
-        stability_seconds=0.05,
+        stability_seconds=5.0,
     )
     Thread(target=handler._check_file_ready, args=(first,), daemon=True).start()
-    assert started.wait(timeout=5)
-    handler.stability_seconds = 0.3
+    assert started.wait(timeout=10)
     handler._mark_pending(pending)
+    timer = handler.pending_files[pending]
 
-    handler.stop_new_checks()
-    handler._check_file_ready(due)  # as a timer that fired just after the stop
     stopper = Thread(target=handler.shutdown, daemon=True)
     stopper.start()
     try:
-        time.sleep(0.6)  # past the pending file's check
+        assert _wait_until(lambda: not timer.is_alive(), timeout=2)  # well before it is due
+        time.sleep(0.3)
         assert stopper.is_alive()
     finally:
         release.set()
 
     stopper.join(timeout=5)
     assert not stopper.is_alive()
-    time.sleep(0.5)
+    handler._mark_pending(pending)  # as an event that arrives after shutdown
+    assert handler.pending_files == {}
     assert events == ["start a.pdf", "end a.pdf"]

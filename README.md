@@ -42,9 +42,9 @@ reverse order. Duplexer automatically interleaves these pages into the correct o
 
 A scan whose name is already taken gets a number: `scan.duplex_1.pdf` in `/completed`, `scan_1.pdf` in the archive.
 
-On `docker stop`, Duplexer starts no new file and exits once the file in progress is written. Docker kills the
-container after 10 seconds by default; if a large scan takes longer, raise the limit with `docker stop --time` or
-Compose's `stop_grace_period`. A scan cut short stays in `/ingest` and is processed on the next start.
+On `docker stop`, Duplexer finishes the scans it is processing, then exits. Docker kills the container after 10
+seconds by default; if a large scan takes longer, raise the limit with `docker stop --timeout` or Compose's
+`stop_grace_period`. A scan cut short is processed again, or its run finished, on the next start.
 
 ## Quick Start with Docker
 

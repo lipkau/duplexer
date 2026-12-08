@@ -194,8 +194,8 @@ class ProcessingHandler(FileSystemEventHandler):
             if timer is not None:
                 timer.cancel()
 
-            # Skip if already processed, or if shutdown began after this timer fired
-            if self._stopping or file_path in self.processed_files:
+            # Skip if already processed
+            if file_path in self.processed_files:
                 return
 
             # The path was a regular file when it was queued, but may have been replaced since.
@@ -204,6 +204,10 @@ class ProcessingHandler(FileSystemEventHandler):
                 return
 
             ready = is_file_ready(file_path, self.require_ready_file, self.stability_seconds)
+            # Checked last: the stop signal can arrive during the checks above, in the startup check
+            # on the main thread, or after this timer fired.
+            if self._stopping:
+                return
             if ready:
                 self.processed_files.add(file_path)
                 self._processing += 1
