@@ -271,6 +271,7 @@ class FileWatcher:
         pattern: str = "*.pdf",
         stability_seconds: float = 5.0,
         require_ready_file: bool = False,
+        heartbeat_file: Path | None = None,
     ):
         """
         Initialize file watcher.
@@ -281,12 +282,15 @@ class FileWatcher:
             pattern: Glob pattern for files to watch
             stability_seconds: Time file must be stable before processing
             require_ready_file: If True, require .ready sidecar file
+            heartbeat_file: File that `watch()` touches while it is alive, for the health check
         """
         self.input_dir = input_dir
         self.process_callback = process_callback
         self.pattern = pattern
         self.stability_seconds = stability_seconds
         self.require_ready_file = require_ready_file
+        self.heartbeat_file = heartbeat_file
+        self._heartbeat_failed = False
         self.running = False
         # Set by stop(). Unlike `running`, it is also seen by `scan_once()` on its own (`--once`).
         self._stop_requested = False
@@ -327,8 +331,32 @@ class FileWatcher:
             # which the configuration accepts, waits not at all.
             deadline = time.monotonic() + self.stability_seconds
             while not self._stop_requested and (remaining := deadline - time.monotonic()) > 0:
+                self._beat()
                 time.sleep(min(remaining, 0.1))
         return earlier
+
+    def _beat(self) -> None:
+        """Touch the heartbeat file while `watch()` runs, so the health check sees it alive."""
+        if self.heartbeat_file is None or not self.running:
+            return
+        try:
+            self.heartbeat_file.touch()
+        except OSError as e:
+            # Warn once: the loop beats every second.
+            if not self._heartbeat_failed:
+                logger.warning(f"Can't touch heartbeat file {self.heartbeat_file}: {e}")
+            self._heartbeat_failed = True
+        else:
+            self._heartbeat_failed = False
+
+    def _stop_beating(self) -> None:
+        """Remove the heartbeat file, so the health check fails at once instead of when it ages."""
+        if self.heartbeat_file is None:
+            return
+        try:
+            self.heartbeat_file.unlink(missing_ok=True)
+        except OSError as e:
+            logger.warning(f"Can't remove heartbeat file {self.heartbeat_file}: {e}")
 
     def scan_once(self) -> int:
         """
@@ -378,9 +406,10 @@ class FileWatcher:
 
         # inotify events work on /ingest, a local bind mount. A filesystem without events, such as
         # a network share, would need watchdog's PollingObserver here instead.
-        self.observer = Observer()
-        self.observer.schedule(handler, str(self.input_dir), recursive=False)
-        self.observer.start()
+        observer = self.observer = Observer()
+        observer.schedule(handler, str(self.input_dir), recursive=False)
+        observer.start()
+        self._beat()
 
         try:
             # Files that were waiting before the observer started send no event. Check them only
@@ -395,12 +424,17 @@ class FileWatcher:
                 if not self.running:
                     break
                 handler._check_file_ready(file_path, earlier[file_path])
+                self._beat()
 
             while self.running:
+                # A dead observer sees no new files, so the watcher isn't alive without it.
+                if observer.is_alive():
+                    self._beat()
                 time.sleep(1)
         except KeyboardInterrupt:
             logger.info("Interrupted by user")
         finally:
+            self._stop_beating()
             handler.shutdown()
             if self.observer:
                 self.observer.stop()

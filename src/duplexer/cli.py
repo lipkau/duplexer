@@ -11,6 +11,7 @@ from pathlib import Path
 
 import click
 
+from duplexer.healthcheck import HEARTBEAT_FILE
 from duplexer.interleave import DuplexError, InvalidPageCountError, interleave_duplex
 from duplexer.io_utils import (
     cleanup_ready_file,
@@ -429,6 +430,7 @@ def watch(
         pattern=config.scan_pattern,
         stability_seconds=config.stability_seconds,
         require_ready_file=config.require_ready_file,
+        heartbeat_file=HEARTBEAT_FILE,
     )
 
     if once:
