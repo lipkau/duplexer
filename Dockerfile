@@ -53,10 +53,10 @@ CMD ["watch"]
 # Stage 2: Testing image for CI (never published)
 FROM runtime AS testing
 
-# Check the image as it ships: the CLI starts as appuser, who can't change the installed code.
+# Check the image as it ships: the CLI starts as appuser, who can't write to any directory Python
+# imports from (including the working directory), so the service can't replace its own code.
 RUN python -m duplexer --help \
-  && pkg="$(python -c 'import duplexer, pathlib; print(pathlib.Path(duplexer.__file__).parent)')" \
-  && ! test -w "$pkg"
+  && python -c 'import os, sys; w = [p for p in sys.path if os.access(p or ".", os.W_OK)]; sys.exit(f"appuser can write to {w}" if w else 0)'
 
 USER root
 WORKDIR /app
