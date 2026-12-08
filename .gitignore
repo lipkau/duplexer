@@ -1,88 +1,24 @@
-# Byte-compiled / optimized / DLL files
+# Python
 __pycache__/
-*.py[cod]
-*$py.class
-
-# C extensions
-*.so
-
-# Distribution / packaging
-.Python
-build/
-develop-eggs/
-dist/
-downloads/
-eggs/
-.eggs/
-lib/
-lib64/
-parts/
-sdist/
-var/
-wheels/
-pip-wheel-metadata/
-share/python-wheels/
 *.egg-info/
-.installed.cfg
-*.egg
-MANIFEST
+build/
 
-# PyInstaller
-*.manifest
-*.spec
-
-# Installer logs
-pip-log.txt
-pip-delete-this-directory.txt
-
-# Unit test / coverage reports
-htmlcov/
-.tox/
-.nox/
-.coverage
-.coverage.*
-.cache
-nosetests.xml
-coverage.xml
-*.cover
-*.py,cover
-.hypothesis/
+# Tests and coverage
 .pytest_cache/
+.coverage
+coverage.xml
+coverage.json
 
-# Virtual environments
-venv/
-env/
-ENV/
-env.bak/
-venv.bak/
-
-# IDEs
-.idea/
-*.swp
-*.swo
-*~
-.DS_Store
-
-# mypy
-.mypy_cache/
-.dmypy.json
-dmypy.json
-.mypy_cache/
-
-# Ruff
+# Tools
+.venv/
+# make venv created this before it moved to .venv
+/venv/
 .ruff_cache/
-
-# Node modules
 node_modules/
 
-# Project-specific
-venv/
-.venv/
+# Local runs (make docker-run, docker compose)
 dev/
 *.pdf
 *.pdf.ready
-.env
-
-# Temporary files
-*.tmp
-*.temp
+# docker compose reads it from here; it may hold secrets
+/.env
