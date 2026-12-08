@@ -172,6 +172,42 @@ def test_process_pdf_file_reprocess_when_input_newer(temp_dirs):
     assert output_pdf.exists()
 
 
+def test_process_pdf_file_temp_output_is_not_a_pdf(temp_dirs, monkeypatch):
+    """No .pdf appears in the output dir before the final rename.
+
+    paperless-ngx consumes the output dir, so the temporary file must not end in .pdf.
+    """
+    from duplexer.interleave import interleave_duplex
+
+    input_pdf = temp_dirs["ingest"] / "test.pdf"
+    create_test_pdf(input_pdf, ["F1", "F2", "B2", "B1"])
+    seen = {}
+
+    def recording_interleave(input_path, output_path, **kwargs):
+        seen["tmp_path"] = output_path
+        seen["pdfs_before"] = sorted(temp_dirs["completed"].glob("*.pdf"))
+        interleave_duplex(input_path, output_path, **kwargs)
+        seen["pdfs_after"] = sorted(temp_dirs["completed"].glob("*.pdf"))
+
+    monkeypatch.setattr("duplexer.cli.interleave_duplex", recording_interleave)
+
+    process_pdf_file(
+        file_path=input_pdf,
+        output_dir=temp_dirs["completed"],
+        archive_dir=temp_dirs["archive"],
+        failed_dir=temp_dirs["failed"],
+        output_suffix=".duplex",
+        reverse_backs=True,
+        insert_blank_lastback=False,
+    )
+
+    assert seen["tmp_path"].parent == temp_dirs["completed"]
+    assert seen["tmp_path"].name.endswith(".pdf.part")
+    assert seen["pdfs_before"] == []
+    assert seen["pdfs_after"] == []
+    assert list(temp_dirs["completed"].iterdir()) == [temp_dirs["completed"] / "test.duplex.pdf"]
+
+
 def test_process_pdf_file_with_ready_file(temp_dirs):
     """Test cleanup of .ready sidecar file."""
     # Create input PDF and ready file

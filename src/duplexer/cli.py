@@ -89,11 +89,13 @@ def process_pdf_file(
     # Prepare output path
     output_path = get_output_path(file_path, output_dir, output_suffix)
 
-    # Process in temp file then move atomically
+    # Process in temp file then move atomically. The temp file sits in output_dir so the
+    # rename stays on one filesystem, and ends in ".part" because paperless-ngx consumes
+    # output_dir and would pick up an empty or half-written ".pdf".
     tmp_path = None
     try:
         with tempfile.NamedTemporaryFile(
-            mode="wb", suffix=".pdf", delete=False, dir=output_dir
+            mode="wb", suffix=".pdf.part", delete=False, dir=output_dir
         ) as tmp_file:
             tmp_path = Path(tmp_file.name)
 
