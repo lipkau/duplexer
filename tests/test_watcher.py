@@ -83,7 +83,6 @@ def test_watcher_waits_for_a_file_growing_under_an_old_modification_time_at_star
         process_callback=lambda path: processed.append(path.name),
         pattern="*.pdf",
         stability_seconds=0.2,
-        use_polling=False,
     )
 
     watcher_thread = Thread(target=watcher.watch, daemon=True)
@@ -123,7 +122,6 @@ def test_watcher_processes_files_waiting_at_startup_one_at_a_time(temp_dirs):
         process_callback=callback,
         pattern="*.pdf",
         stability_seconds=0.2,
-        use_polling=False,
     )
     watcher_thread = Thread(target=watcher.watch, daemon=True)
     watcher_thread.start()
@@ -161,7 +159,6 @@ def test_watcher_stopped_during_the_startup_wait_returns_promptly(temp_dirs):
         process_callback=lambda path: processed.append(path.name),
         pattern="*.pdf",
         stability_seconds=10.0,
-        use_polling=False,
     )
     watcher_thread = Thread(target=watcher.watch, daemon=True)
     watcher_thread.start()
@@ -344,7 +341,7 @@ def test_watcher_pattern_matching(temp_dirs):
 def test_watcher_detects_new_files_after_start(temp_dirs, tmp_path):
     """Test that watcher detects and processes files created after startup.
 
-    This tests the actual continuous watching behavior with watchdog/polling,
+    This tests the actual continuous watching behavior with the watchdog observer,
     not just the scan_once() method.
     """
     # Create a test PDF outside the watched directory
@@ -363,7 +360,6 @@ def test_watcher_detects_new_files_after_start(temp_dirs, tmp_path):
         process_callback=callback,
         pattern="*.pdf",
         stability_seconds=0.5,
-        poll_interval=0.5,
     )
 
     # Run watcher in background thread
@@ -548,7 +544,6 @@ def test_watcher_stop_during_continuous_watch(temp_dirs):
         process_callback=callback,
         pattern="*.pdf",
         stability_seconds=0.05,
-        use_polling=True,  # Use polling for simpler testing
     )
 
     # Start watcher in background
@@ -584,7 +579,6 @@ def test_watcher_observer_cleanup_on_stop(temp_dirs):
         process_callback=callback,
         pattern="*.pdf",
         stability_seconds=0.05,
-        use_polling=False,  # Use watchdog observer
     )
 
     # Start watcher
@@ -594,8 +588,8 @@ def test_watcher_observer_cleanup_on_stop(temp_dirs):
 
     # Verify observer is running
     assert watcher.running
-    if watcher.observer is not None:
-        assert watcher.observer.is_alive()
+    assert watcher.observer is not None
+    assert watcher.observer.is_alive()
 
     # Stop watcher
     watcher.stop()
@@ -603,9 +597,7 @@ def test_watcher_observer_cleanup_on_stop(temp_dirs):
 
     # Observer should be stopped and joined
     assert not watcher.running
-    if watcher.observer is not None:
-        # Observer should have been stopped
-        assert not watcher.observer.is_alive()
+    assert not watcher.observer.is_alive()
 
     # Clean up
     watcher_thread.join(timeout=2.0)
@@ -894,7 +886,6 @@ def test_watcher_processes_a_file_that_settles_after_startup(temp_dirs, monkeypa
         process_callback=lambda path: processed.append(path.name),
         pattern="*.pdf",
         stability_seconds=0.1,
-        use_polling=False,
     )
     watcher_thread = Thread(target=watcher.watch, daemon=True)
     watcher_thread.start()
@@ -961,7 +952,6 @@ def test_watch_returns_after_the_running_file(temp_dirs):
         process_callback=callback,
         pattern="*.pdf",
         stability_seconds=0.1,
-        use_polling=False,
     )
 
     def watch():

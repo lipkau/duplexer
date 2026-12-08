@@ -32,7 +32,6 @@ def test_live_file_watching(temp_dirs, tmp_path):
         process_callback=callback,
         pattern="*.pdf",
         stability_seconds=0.5,
-        poll_interval=0.5,
     )
 
     # Run watcher in background thread
