@@ -642,30 +642,42 @@ def test_restart_before_publish_publishes_the_finished_output(temp_dirs, monkeyp
     input_pdf = temp_dirs["ingest"] / "test.pdf"
     create_test_pdf(input_pdf, ["F1", "F2", "B2", "B1"])
 
-    def killed(tmp_path, output_path):
-        raise _Killed
+    real_replace = Path.replace
+
+    def killed_before_publishing(self, target):
+        if Path(target).parent == temp_dirs["completed"]:
+            raise _Killed
+        return real_replace(self, target)
 
     with monkeypatch.context() as patch:
-        patch.setattr(duplexer.cli, "_publish", killed)
+        patch.setattr(Path, "replace", killed_before_publishing)
         with pytest.raises(_Killed):
             _process(input_pdf, temp_dirs)
-    assert not (temp_dirs["completed"] / "test.duplex.pdf").exists()
+    [finished_output] = temp_dirs["completed"].iterdir()
+    finished_inode = finished_output.stat().st_ino
 
     _process(input_pdf, temp_dirs)
 
     assert not input_pdf.exists()
     assert _pdfs(temp_dirs["archive"]) == ["test.pdf"]
     assert _pdfs(temp_dirs["completed"]) == ["test.duplex.pdf"]
-    assert _page_count(temp_dirs["completed"] / "test.duplex.pdf") == 4
+    # The finished output was moved into place, not made again.
+    assert (temp_dirs["completed"] / "test.duplex.pdf").stat().st_ino == finished_inode
 
 
 def test_record_left_by_an_earlier_scan_does_not_skip_a_new_one(temp_dirs, monkeypatch):
     """Killed after archiving but before the record was removed: a rescan is still published."""
     input_pdf = temp_dirs["ingest"] / "scan.pdf"
     create_test_pdf(input_pdf, ["F1", "B1"])
+
+    def killed_after_archiving(file_path):
+        raise _Killed
+
     with monkeypatch.context() as patch:
-        patch.setattr(duplexer.cli, "remove_publish_record", lambda *args: None)
-        _process(input_pdf, temp_dirs)
+        patch.setattr(duplexer.cli, "cleanup_ready_file", killed_after_archiving)
+        with pytest.raises(_Killed):
+            _process(input_pdf, temp_dirs)
+    assert _pdfs(temp_dirs["archive"]) == ["scan.pdf"]
     (temp_dirs["completed"] / "scan.duplex.pdf").unlink()  # paperless consumed it
 
     create_test_pdf(input_pdf, ["F1", "F2", "B2", "B1"])

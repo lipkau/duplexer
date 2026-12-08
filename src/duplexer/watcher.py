@@ -117,6 +117,19 @@ class ProcessingHandler(FileSystemEventHandler):
         logger.debug(f"File attribute event: {file_path}")
         self._mark_pending(file_path)
 
+    def on_deleted(self, event: FileSystemEvent) -> None:
+        """Forget a deleted file, so a later file with its name is processed.
+
+        A file stays marked as processed while it can be neither archived nor moved to failed.
+        """
+        if event.is_directory:
+            return
+
+        file_path = Path(str(event.src_path))  # Ensure string conversion from bytes
+        logger.debug(f"File deleted event: {file_path}")
+        with self.pending_lock:
+            self.processed_files.discard(file_path)
+
     def _mark_pending(self, file_path: Path) -> None:
         """Mark a file as pending for stability check."""
         if file_path.name.endswith(".ready"):

@@ -659,3 +659,30 @@ def test_handler_checks_a_file_that_took_the_name_during_processing(temp_dirs, t
     time.sleep(0.5)
 
     assert processed == [2, 4]
+
+
+def test_handler_processes_a_reused_name_after_a_stuck_file_was_deleted(temp_dirs):
+    """Test that a file that couldn't be moved stops blocking its name once someone deletes it."""
+    from watchdog.events import FileDeletedEvent
+
+    scan = temp_dirs["ingest"] / "scan.pdf"
+    processed: list[str] = []
+    handler = ProcessingHandler(
+        pattern="*.pdf",
+        process_callback=lambda path: processed.append(path.name),  # leaves the file in place
+        require_ready_file=False,
+        stability_seconds=0.05,
+    )
+
+    create_test_pdf(scan, ["F1", "B1"])
+    time.sleep(0.1)
+    handler._check_file_ready(scan)
+    assert scan in handler.processed_files
+
+    scan.unlink()
+    handler.on_deleted(FileDeletedEvent(str(scan)))
+    create_test_pdf(scan, ["F1", "F2", "B2", "B1"])
+    handler._mark_pending(scan)  # as the new file's events would
+    time.sleep(0.5)
+
+    assert processed == ["scan.pdf", "scan.pdf"]

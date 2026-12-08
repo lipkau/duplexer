@@ -80,7 +80,12 @@ def _finish_interrupted_run(
             return
         logger.info(f"Finished interrupted run of {file_path.name}: created {published.name}")
     else:
-        logger.info(f"{file_path.name} was already published; archiving it without a new output")
+        # Treated as published rather than made again: either it is in /completed or the consumer
+        # took it, and the temporary output is gone either way. Logged loudly in case it wasn't.
+        logger.warning(
+            f"{file_path.name} was published before an interruption; archiving it without a "
+            f"new output (its temporary output {tmp_output.name} is gone)"
+        )
     _archive_original(file_path, archive_dir)
 
 
