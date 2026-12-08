@@ -99,3 +99,65 @@ def test_live_file_watching_with_modification(temp_dirs, tmp_path):
     # Should be processed exactly once after becoming stable
     assert len(processed) == 1
     assert "growing.pdf" in processed
+
+
+def _wait_for(condition, timeout: float = 5.0) -> None:
+    deadline = time.time() + timeout
+    while not condition() and time.time() < deadline:
+        time.sleep(0.1)
+
+
+def test_live_watching_processes_file_renamed_inside_ingest(temp_dirs):
+    """Test that an upload renamed into place inside the folder, as many clients do, is processed."""
+    processed = []
+
+    watcher = FileWatcher(
+        input_dir=temp_dirs["ingest"],
+        process_callback=lambda path: processed.append(path.name),
+        pattern="*.pdf",
+        stability_seconds=0.3,
+    )
+    watcher_thread = Thread(target=watcher.watch, daemon=True)
+    watcher_thread.start()
+    time.sleep(0.5)
+
+    partial = temp_dirs["ingest"] / "x.pdf.part"
+    create_test_pdf(partial, ["F1", "B1"])
+    time.sleep(0.5)  # Let the .part file's events pass, so only the rename can trigger the PDF
+    partial.rename(temp_dirs["ingest"] / "x.pdf")
+
+    _wait_for(lambda: processed)
+    watcher.stop()
+
+    assert processed == ["x.pdf"]
+
+
+def test_live_watching_processes_pdf_when_ready_file_is_renamed_into_place(temp_dirs, tmp_path):
+    """Test that renaming to a .ready name in ready-file mode releases the PDF, like creating it."""
+    source_pdf = tmp_path / "source.pdf"
+    create_test_pdf(source_pdf, ["F1", "B1"])
+    processed = []
+
+    watcher = FileWatcher(
+        input_dir=temp_dirs["ingest"],
+        process_callback=lambda path: processed.append(path.name),
+        pattern="*.pdf",
+        stability_seconds=0.3,
+        require_ready_file=True,
+    )
+    watcher_thread = Thread(target=watcher.watch, daemon=True)
+    watcher_thread.start()
+    time.sleep(0.5)
+
+    shutil.copy(source_pdf, temp_dirs["ingest"] / "scan.pdf")
+    marker = temp_dirs["ingest"] / "scan.pdf.ready.tmp"
+    marker.touch()
+    time.sleep(0.8)  # The PDF's check runs and finds no .ready file
+    assert processed == []
+
+    marker.rename(temp_dirs["ingest"] / "scan.pdf.ready")
+
+    _wait_for(lambda: processed)
+    watcher.stop()
+
+    assert processed == ["scan.pdf"]

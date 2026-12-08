@@ -88,6 +88,19 @@ class ProcessingHandler(FileSystemEventHandler):
         logger.debug(f"File attribute event: {file_path}")
         self._mark_pending(file_path)
 
+    def on_moved(self, event: FileSystemEvent) -> None:
+        """Handle a rename inside the watched folder, such as `scan.pdf.part` to `scan.pdf`.
+
+        watchdog reports a file moved in from outside as created; only renames within the folder
+        arrive here.
+        """
+        if event.is_directory:
+            return
+
+        file_path = Path(str(event.dest_path))  # Ensure string conversion from bytes
+        logger.debug(f"File moved event: {event.src_path} -> {file_path}")
+        self._mark_pending(file_path)
+
     def _mark_pending(self, file_path: Path) -> None:
         """Mark a file as pending for stability check."""
         if file_path.name.endswith(".ready"):
