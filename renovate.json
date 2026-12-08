@@ -65,6 +65,18 @@
       "automerge": false
     },
     {
+      "description": "uv's exclude-newer in pyproject.toml takes nothing younger than 3 days, so an earlier patch update would fail to lock",
+      "matchManagers": ["pip-compile"],
+      "matchDepTypes": [
+        "project.dependencies",
+        "build-system.requires",
+        "requires-python",
+        "indirect"
+      ],
+      "matchUpdateTypes": ["patch"],
+      "minimumReleaseAge": "3 days"
+    },
+    {
       "description": "Lock file maintenance moves the shipped versions within their ranges, a compatible change",
       "matchManagers": ["pip-compile"],
       "matchUpdateTypes": ["lockFileMaintenance"],
