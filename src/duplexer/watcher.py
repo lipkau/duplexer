@@ -375,7 +375,7 @@ class FileWatcher:
 
         Without ready files, the scan watches the new files for `stability_seconds` first, since one
         look can't tell whether a file is still growing. A file that isn't ready yet is skipped; the
-        next scan checks it again.
+        next scan checks it again. A stop lets the file being processed finish and starts no other.
         """
         from duplexer.io_utils import is_file_ready
 
@@ -385,6 +385,8 @@ class FileWatcher:
         earlier = self._watch_for_an_interval(candidates)
 
         for file_path in candidates:
+            if self._stop_requested:
+                break
             if is_file_ready(
                 file_path, self.require_ready_file, self.stability_seconds, earlier[file_path]
             ):

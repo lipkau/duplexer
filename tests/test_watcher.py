@@ -173,6 +173,27 @@ def test_watcher_stopped_during_the_startup_wait_returns_promptly(temp_dirs, mon
     assert processed == []
 
 
+def test_scan_once_stopped_during_a_file_finishes_it_and_starts_no_other(temp_dirs):
+    """Test that a stop signal during `--once` lets the running file finish and skips the rest."""
+    create_test_pdf(temp_dirs["ingest"] / "a.pdf", ["F1", "B1"])
+    create_test_pdf(temp_dirs["ingest"] / "b.pdf", ["F1", "B1"])
+    finished: list[str] = []
+
+    def process(path: Path) -> None:
+        watcher.stop()  # as the signal handler does while this file is processed
+        finished.append(path.name)
+
+    watcher = FileWatcher(
+        input_dir=temp_dirs["ingest"],
+        process_callback=process,
+        pattern="*.pdf",
+        stability_seconds=0.05,
+    )
+
+    assert watcher.scan_once() == 1
+    assert finished == ["a.pdf"]
+
+
 def test_watcher_scan_once(temp_dirs):
     """Test single scan of directory."""
     # Create test PDF
