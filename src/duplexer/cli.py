@@ -108,8 +108,9 @@ def process_pdf_file(
     """
     Process a single PDF file for duplex interleaving.
 
-    Errors are logged. An input that fails is moved to `failed_dir` if it can be, except one whose
-    interrupted run can't be published: that stays in the input directory.
+    Errors are logged, and an input that can't be interleaved or published is moved to
+    `failed_dir`. One left in place after its output was recorded, such as when archiving fails,
+    is finished on the next attempt without being published twice.
     """
     logger.info(f"Processing: {file_path.name}")
 

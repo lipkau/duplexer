@@ -151,7 +151,7 @@ class ProcessingHandler(FileSystemEventHandler):
     def _mark_pending(self, file_path: Path) -> None:
         """Schedule a readiness check of the file, replacing one already scheduled.
 
-        A `.ready` file schedules the check of its PDF.
+        `<name>.ready` schedules the check of `<name>`.
         """
         if file_path.name.endswith(".ready"):
             # A sidecar file signals that its PDF is complete: check the PDF.
