@@ -1,6 +1,8 @@
 """Tests for I/O utilities."""
 
+import os
 import time
+from dataclasses import replace
 from pathlib import Path
 
 from duplexer.io_utils import (
@@ -10,6 +12,7 @@ from duplexer.io_utils import (
     has_ready_file,
     is_file_ready,
     is_file_stable,
+    read_file_state,
     safe_move,
 )
 
@@ -26,19 +29,30 @@ def test_ensure_dir(tmp_path):
 
 
 def test_is_file_stable(tmp_path):
-    """Test file stability checks."""
+    """Test that a file is stable once its size and modification time held for the interval."""
     test_file = tmp_path / "test.txt"
     test_file.write_text("initial content")
+    an_hour_ago = time.time() - 3600
+    os.utime(test_file, (an_hour_ago, an_hour_ago))
 
-    # Should not be stable immediately
-    assert not is_file_stable(test_file, 1.0)
+    state = read_file_state(test_file)
+    assert state is not None
+    a_second_ago = replace(state, read_at=state.read_at - 1.0)
 
-    # Wait for stability period
-    time.sleep(1.1)
-    assert is_file_stable(test_file, 1.0)
+    # An old modification time alone doesn't make a file stable
+    assert not is_file_stable(test_file, 1.0, None)
+    assert not is_file_stable(test_file, 1.0, state)
+    assert is_file_stable(test_file, 1.0, a_second_ago)
+
+    # A write that keeps the modification time still counts as a change
+    with test_file.open("a") as f:
+        f.write(" and more")
+    os.utime(test_file, (an_hour_ago, an_hour_ago))
+    assert not is_file_stable(test_file, 1.0, a_second_ago)
 
     # Test non-existent file
-    assert not is_file_stable(tmp_path / "nonexistent.txt", 1.0)
+    assert read_file_state(tmp_path / "nonexistent.txt") is None
+    assert not is_file_stable(tmp_path / "nonexistent.txt", 1.0, a_second_ago)
 
 
 def test_has_ready_file(tmp_path):
@@ -60,14 +74,15 @@ def test_is_file_ready(tmp_path):
     test_file.write_text("content")
 
     # Mode: require_ready_file = True
-    assert not is_file_ready(test_file, require_ready_file=True, stability_seconds=1.0)
+    assert not is_file_ready(test_file, True, 1.0, None)
     (test_file.parent / f"{test_file.name}.ready").touch()
-    assert is_file_ready(test_file, require_ready_file=True, stability_seconds=1.0)
+    assert is_file_ready(test_file, True, 1.0, None)
 
     # Mode: stability-based
-    assert not is_file_ready(test_file, require_ready_file=False, stability_seconds=2.0)
-    time.sleep(1.1)
-    assert is_file_ready(test_file, require_ready_file=False, stability_seconds=1.0)
+    state = read_file_state(test_file)
+    assert state is not None
+    assert not is_file_ready(test_file, False, 1.0, state)
+    assert is_file_ready(test_file, False, 1.0, replace(state, read_at=state.read_at - 1.0))
 
 
 def test_safe_move(tmp_path):

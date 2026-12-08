@@ -3,27 +3,96 @@
 import os
 import shutil
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
-from threading import Thread
+from threading import Event, Thread
 
 from watchdog.events import FileMovedEvent
 
 from conftest import create_test_pdf
-from duplexer.io_utils import is_file_stable
 from duplexer.watcher import FileWatcher, ProcessingHandler
 
 
-def test_file_stability_check(tmp_path):
-    """Test file stability detection."""
-    test_file = tmp_path / "test.pdf"
-    test_file.write_text("content")
+@contextmanager
+def _growing_under_an_old_modification_time(path: Path) -> Iterator[None]:
+    """Keep appending to `path`, setting its modification time back after each write.
 
-    # File just created should not be stable
-    assert not is_file_stable(test_file, 1.0)
+    That is what a copy does that sets the source's time before it has written the content.
+    """
+    an_hour_ago = time.time() - 3600
+    stop = Event()
 
-    # Wait and check again
-    time.sleep(1.1)
-    assert is_file_stable(test_file, 1.0)
+    def grow():
+        while not stop.is_set():
+            with path.open("ab") as f:
+                f.write(b"%")
+            os.utime(path, (an_hour_ago, an_hour_ago))
+            stop.wait(0.02)
+
+    writer = Thread(target=grow, daemon=True)
+    writer.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        writer.join()
+
+
+def _wait_until(condition, timeout: float = 3.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if condition():
+            return True
+        time.sleep(0.01)
+    return False
+
+
+def test_handler_waits_for_a_file_growing_under_an_old_modification_time(tmp_path):
+    """Test that a file still growing isn't processed, however old its modification time."""
+    scan = tmp_path / "scan.pdf"
+    scan.write_bytes(b"%PDF-")
+    processed: list[str] = []
+    handler = ProcessingHandler(
+        pattern="*.pdf",
+        process_callback=lambda path: processed.append(path.name),
+        require_ready_file=False,
+        stability_seconds=0.2,
+    )
+
+    with _growing_under_an_old_modification_time(scan):
+        handler._mark_pending(scan)  # as the copy's first event would; no others arrive here
+        time.sleep(1.0)
+        assert processed == []
+
+    assert _wait_until(lambda: processed == ["scan.pdf"])
+    handler.shutdown()
+
+
+def test_watcher_waits_for_a_file_growing_under_an_old_modification_time_at_startup(temp_dirs):
+    """Test that the startup check doesn't take an old modification time as stable."""
+    scan = temp_dirs["ingest"] / "scan.pdf"
+    scan.write_bytes(b"%PDF-")
+    processed: list[str] = []
+    watcher = FileWatcher(
+        input_dir=temp_dirs["ingest"],
+        process_callback=lambda path: processed.append(path.name),
+        pattern="*.pdf",
+        stability_seconds=0.2,
+        use_polling=False,
+    )
+
+    watcher_thread = Thread(target=watcher.watch, daemon=True)
+    try:
+        with _growing_under_an_old_modification_time(scan):
+            watcher_thread.start()
+            time.sleep(1.0)
+            assert processed == []
+
+        assert _wait_until(lambda: processed == ["scan.pdf"])
+    finally:
+        watcher.stop()
+        watcher_thread.join(timeout=3.0)
 
 
 def test_watcher_scan_once(temp_dirs):
@@ -83,29 +152,24 @@ def test_watcher_ignores_ready_files(temp_dirs):
     assert "test.pdf.ready" not in processed
 
 
-def test_watcher_processes_only_stable_files(temp_dirs):
-    """Test that unstable files are not processed."""
-    test_pdf = temp_dirs["ingest"] / "test.pdf"
-    create_test_pdf(test_pdf, ["F1", "B1"])
-
-    # File just created - should be unstable
-    processed = []
-
-    def callback(path: Path):
-        processed.append(path.name)
-
+def test_scan_once_skips_a_file_growing_under_an_old_modification_time(temp_dirs):
+    """Test that a scan doesn't process a file still growing, however old its modification time."""
+    scan = temp_dirs["ingest"] / "scan.pdf"
+    scan.write_bytes(b"%PDF-")
+    processed: list[str] = []
     watcher = FileWatcher(
         input_dir=temp_dirs["ingest"],
-        process_callback=callback,
+        process_callback=lambda path: processed.append(path.name),
         pattern="*.pdf",
-        stability_seconds=10.0,  # Long stability requirement
+        stability_seconds=0.2,
     )
 
-    count = watcher.scan_once()
+    with _growing_under_an_old_modification_time(scan):
+        assert watcher.scan_once() == 0
+    assert processed == []
 
-    # Should not process unstable file
-    assert count == 0
-    assert len(processed) == 0
+    assert watcher.scan_once() == 1
+    assert processed == ["scan.pdf"]
 
 
 def test_watcher_require_ready_file(temp_dirs):
@@ -636,9 +700,8 @@ def test_handler_processes_a_reused_name_after_the_file_left(temp_dirs):
     )
 
     create_test_pdf(scan, ["F1", "B1"])
-    time.sleep(0.1)
-    handler._check_file_ready(scan)
-    assert processed == [2]
+    handler._mark_pending(scan)  # as the file's events would
+    assert _wait_until(lambda: processed == [2])
 
     create_test_pdf(scan, ["F1", "F2", "B2", "B1"])
     handler._mark_pending(scan)  # as the new file's events would
@@ -673,11 +736,9 @@ def test_handler_checks_a_file_that_took_the_name_during_processing(temp_dirs, t
     )
 
     create_test_pdf(scan, ["F1", "B1"])
-    time.sleep(0.1)
-    handler._check_file_ready(scan)
-    time.sleep(0.5)
+    handler._mark_pending(scan)  # as the file's events would
 
-    assert processed == [2, 4]
+    assert _wait_until(lambda: processed == [2, 4])
 
 
 def test_handler_processes_a_reused_name_after_a_stuck_file_was_deleted(temp_dirs):
@@ -694,9 +755,8 @@ def test_handler_processes_a_reused_name_after_a_stuck_file_was_deleted(temp_dir
     )
 
     create_test_pdf(scan, ["F1", "B1"])
-    time.sleep(0.1)
-    handler._check_file_ready(scan)
-    assert scan in handler.processed_files
+    handler._mark_pending(scan)  # as the file's events would
+    assert _wait_until(lambda: scan in handler.processed_files)
 
     scan.unlink()
     handler.on_deleted(FileDeletedEvent(str(scan)))
@@ -719,9 +779,8 @@ def test_handler_processes_a_reused_name_after_a_stuck_file_was_renamed(temp_dir
     )
 
     create_test_pdf(scan, ["F1", "B1"])
-    time.sleep(0.1)
-    handler._check_file_ready(scan)
-    assert scan in handler.processed_files
+    handler._mark_pending(scan)  # as the file's events would
+    assert _wait_until(lambda: scan in handler.processed_files)
 
     stuck = temp_dirs["ingest"] / "stuck.txt"
     scan.rename(stuck)
@@ -773,8 +832,6 @@ def test_handler_leaves_a_path_alone_that_is_no_longer_a_file(temp_dirs):
     """Test that a queued path replaced by a directory isn't processed."""
     scan = temp_dirs["ingest"] / "scan.pdf"
     scan.mkdir()
-    an_hour_ago = time.time() - 3600
-    os.utime(scan, (an_hour_ago, an_hour_ago))  # stable, if it were a file
 
     processed: list[str] = []
     handler = ProcessingHandler(
@@ -794,8 +851,6 @@ def test_watcher_leaves_a_directory_matching_the_pattern_alone(temp_dirs):
     folder = temp_dirs["ingest"] / "folder.pdf"
     folder.mkdir()
     create_test_pdf(folder / "inside.pdf", ["F1", "B1"])
-    an_hour_ago = time.time() - 3600
-    os.utime(folder, (an_hour_ago, an_hour_ago))  # stable, if it were a file
 
     processed: list[str] = []
     watcher = FileWatcher(
@@ -809,19 +864,8 @@ def test_watcher_leaves_a_directory_matching_the_pattern_alone(temp_dirs):
     assert processed == []
 
 
-def _wait_until(condition, timeout: float = 3.0) -> bool:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if condition():
-            return True
-        time.sleep(0.01)
-    return False
-
-
 def test_watch_returns_after_the_running_file(temp_dirs):
     """Test that a stop lets the file being processed finish before `watch()` returns."""
-    from threading import Event
-
     first = temp_dirs["ingest"] / "first.pdf"
     started = Event()
     release = Event()
@@ -863,12 +907,13 @@ def test_watch_returns_after_the_running_file(temp_dirs):
     assert events == ["start first.pdf", "end first.pdf", "watch returned"]
 
 
-def test_watcher_stop_lets_no_check_start_a_file(temp_dirs):
+def test_watcher_stop_lets_no_check_start_a_file(temp_dirs, monkeypatch):
     """Test that a check due right after a stop, before the watch loop wakes up, does nothing."""
+    import duplexer.io_utils
+
     scan = temp_dirs["ingest"] / "scan.pdf"
     create_test_pdf(scan, ["F1", "B1"])
-    an_hour_ago = time.time() - 3600
-    os.utime(scan, (an_hour_ago, an_hour_ago))  # stable
+    monkeypatch.setattr(duplexer.io_utils, "is_file_ready", lambda *args: True)
     processed: list[str] = []
     watcher = FileWatcher(
         input_dir=temp_dirs["ingest"],
@@ -912,15 +957,16 @@ def test_handler_starts_no_file_when_stopped_during_its_readiness_check(temp_dir
     assert processed == []
 
 
-def test_handler_shutdown_waits_for_the_running_file_and_cancels_pending_checks(temp_dirs):
+def test_handler_shutdown_waits_for_the_running_file_and_cancels_pending_checks(
+    temp_dirs, monkeypatch
+):
     """Test that shutdown waits for the file being processed and cancels checks not yet due."""
-    from threading import Event
+    import duplexer.io_utils
 
     first, pending = (temp_dirs["ingest"] / f"{name}.pdf" for name in ("a", "b"))
-    an_hour_ago = time.time() - 3600
     for path in (first, pending):
         create_test_pdf(path, ["F1", "B1"])
-        os.utime(path, (an_hour_ago, an_hour_ago))  # stable
+    monkeypatch.setattr(duplexer.io_utils, "is_file_ready", lambda *args: True)
     started = Event()
     release = Event()
     events: list[str] = []
