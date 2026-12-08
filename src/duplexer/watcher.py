@@ -10,6 +10,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from duplexer.io_utils import FileState, read_file_state
+
 if TYPE_CHECKING:
     from watchdog.observers.api import BaseObserver
 
@@ -172,9 +174,11 @@ class ProcessingHandler(FileSystemEventHandler):
                 old_timer = self.pending_files[file_path]
                 old_timer.cancel()
 
-            # Schedule stability check
+            # Schedule stability check, against the file as it is now
             timer = threading.Timer(
-                self.stability_seconds, self._check_file_ready, args=(file_path,)
+                self.stability_seconds,
+                self._check_file_ready,
+                args=(file_path, read_file_state(file_path)),
             )
             timer.daemon = True
             self.pending_files[file_path] = timer
@@ -183,8 +187,14 @@ class ProcessingHandler(FileSystemEventHandler):
                 f"Marked {file_path.name} as pending, will check in {self.stability_seconds}s"
             )
 
-    def _check_file_ready(self, file_path: Path) -> None:
-        """Check if a file is ready and process it."""
+    def _check_file_ready(self, file_path: Path, earlier: FileState | None = None) -> None:
+        """Check if a file is ready and process it.
+
+        Args:
+            file_path: File to check
+            earlier: The file's state read at least one stability interval ago. Without it, the
+                file is checked again after another interval unless it has a ready file.
+        """
         from duplexer.io_utils import is_file_ready
 
         with self.pending_lock:
@@ -203,7 +213,9 @@ class ProcessingHandler(FileSystemEventHandler):
                 logger.debug(f"{file_path.name} is gone or not a regular file, skipping")
                 return
 
-            ready = is_file_ready(file_path, self.require_ready_file, self.stability_seconds)
+            ready = is_file_ready(
+                file_path, self.require_ready_file, self.stability_seconds, earlier
+            )
             # Checked last: the stop signal can arrive during the checks above, in the startup check
             # on the main thread, or after this timer fired.
             if self._stopping:
@@ -214,7 +226,8 @@ class ProcessingHandler(FileSystemEventHandler):
 
         if not ready:
             # In ready-file mode, the .ready file's own event triggers the next check. Otherwise
-            # the file changed without an event reaching us: check again after another interval.
+            # the file changed, or there was no earlier state to compare: check again after
+            # another interval.
             if not self.require_ready_file and file_path.exists():
                 logger.debug(f"{file_path.name} not stable yet, checking again later")
                 self._mark_pending(file_path)
@@ -290,6 +303,8 @@ class FileWatcher:
         self.require_ready_file = require_ready_file
         self.use_polling = use_polling or not WATCHDOG_AVAILABLE
         self.running = False
+        # Set by stop(). Unlike `running`, it is also seen by `scan_once()` on its own (`--once`).
+        self._stop_requested = False
         self.observer: BaseObserver | None = None
         self.handler: ProcessingHandler | None = None
         self.processed_files: set[Path] = set()
@@ -317,11 +332,28 @@ class FileWatcher:
         logger.debug(f"Scanning {self.input_dir}, found {len(files)} matching files")
         return files
 
+    def _watch_for_an_interval(self, files: list[Path]) -> dict[Path, FileState | None]:
+        """Read the state of `files`, then wait one stability interval so they can be checked.
+
+        One look can't tell whether a file is still growing. In ready-file mode there is nothing to
+        wait for. A stop ends the wait early; the files then count as not stable yet.
+        """
+        earlier = {file_path: read_file_state(file_path) for file_path in files}
+        if files and not self.require_ready_file:
+            # Short sleeps, so a stop isn't held up for the whole interval. A negative interval,
+            # which the configuration accepts, waits not at all.
+            deadline = time.monotonic() + self.stability_seconds
+            while not self._stop_requested and (remaining := deadline - time.monotonic()) > 0:
+                time.sleep(min(remaining, 0.1))
+        return earlier
+
     def scan_once(self) -> int:
         """
         Scan directory once and process all ready files.
 
-        A file that isn't ready yet is skipped; the next scan checks it again.
+        Without ready files, the scan watches the new files for `stability_seconds` first, since one
+        look can't tell whether a file is still growing. A file that isn't ready yet is skipped; the
+        next scan checks it again.
 
         Returns:
             Number of files processed
@@ -330,11 +362,13 @@ class FileWatcher:
 
         processed_count = 0
 
-        for file_path in self._matching_files():
-            if file_path in self.processed_files:
-                continue
+        candidates = [path for path in self._matching_files() if path not in self.processed_files]
+        earlier = self._watch_for_an_interval(candidates)
 
-            if is_file_ready(file_path, self.require_ready_file, self.stability_seconds):
+        for file_path in candidates:
+            if is_file_ready(
+                file_path, self.require_ready_file, self.stability_seconds, earlier[file_path]
+            ):
                 self.processed_files.add(file_path)
                 identity_before = _file_identity(file_path)
                 try:
@@ -381,14 +415,16 @@ class FileWatcher:
         try:
             # Files that were waiting before the observer started send no event. Check them only
             # now, so one that settles after this check is still caught: either its next event
-            # arrives, or the handler schedules the next check itself.
+            # arrives, or the handler schedules the next check itself. They are checked here, one
+            # after another, rather than each on a timer of its own.
             existing = self._matching_files()
             if existing:
                 logger.info(f"Checking {len(existing)} existing file(s)")
+            earlier = self._watch_for_an_interval(existing)
             for file_path in existing:
                 if not self.running:
                     break
-                handler._check_file_ready(file_path)
+                handler._check_file_ready(file_path, earlier[file_path])
 
             while self.running:
                 time.sleep(1)
@@ -421,6 +457,7 @@ class FileWatcher:
         in the startup check, so it must not wait or take that lock itself.
         """
         self.running = False
+        self._stop_requested = True
         if self.handler:
             self.handler.stop_new_checks()
         if self.observer:

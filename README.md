@@ -36,7 +36,7 @@ reverse order. Duplexer automatically interleaves these pages into the correct o
 ## Workflow
 
 1. Drop your scanned PDFs in `/ingest`
-2. Duplexer detects new files and waits for stability (default 5 seconds)
+2. Duplexer detects new files and waits until their size and modification time stop changing (default 5 seconds)
 3. Pages are interleaved and written to `/completed`
 4. Original is archived to `/ingest/archive`
 
@@ -93,7 +93,7 @@ Duplexer uses hardcoded paths inside the container. Mount your directories via D
 | ------------------------ | --------- | ------------------------------------------------------------------ |
 | `LOG_LEVEL`              | `INFO`    | Logging: `DEBUG`, `INFO`, `WARNING`, `ERROR`                       |
 | `SCAN_GLOB`              | `*.pdf`   | File pattern to watch (e.g., `scan_*.pdf`, `*.PDF`)                |
-| `FILE_STABILITY_SECONDS` | `5.0`     | Seconds file must remain unchanged before processing               |
+| `FILE_STABILITY_SECONDS` | `5.0`     | Seconds a file's size and modification time must stay unchanged    |
 | `REQUIRE_READY_FILE`     | `false`   | If `true`, only process PDFs with matching `.ready` sidecar file   |
 | `REVERSE_BACKS`          | `true`    | Back pages are in reverse order (normal for manual duplex)         |
 | `INSERT_BLANK_LASTBACK`  | `false`   | Insert blank page for odd counts; `false` moves to failed          |

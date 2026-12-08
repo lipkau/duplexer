@@ -3,6 +3,7 @@
 import json
 import logging
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
@@ -20,43 +21,58 @@ def ensure_dir(path: Path) -> None:
         logger.debug(f"Created directory: {path}")
 
 
-def is_file_stable(file_path: Path, stability_seconds: float) -> bool:
-    """
-    Check if file size has been stable for the specified duration.
+@dataclass(frozen=True)
+class FileState:
+    """A file's inode, size and modification time, and when they were read (`time.monotonic()`)."""
 
-    Args:
-        file_path: Path to file to check
-        stability_seconds: Time in seconds file must be unchanged
+    inode: int
+    size: int
+    mtime_ns: int
+    read_at: float
 
-    Returns:
-        True if file is stable, False otherwise
-    """
-    if not file_path.exists():
-        return False
 
+def read_file_state(file_path: Path) -> FileState | None:
+    """Return the current state of `file_path`, or None if it can't be read."""
     try:
         stat = file_path.stat()
-        current_time = time.time()
-        modified_time = stat.st_mtime
+    except OSError:
+        return None
+    return FileState(stat.st_ino, stat.st_size, stat.st_mtime_ns, time.monotonic())
 
-        # Check if enough time has passed since last modification
-        time_since_modified = current_time - modified_time
 
-        if time_since_modified >= stability_seconds:
-            logger.debug(
-                f"{file_path.name} is stable "
-                f"(modified {time_since_modified:.1f}s ago >= {stability_seconds}s)"
-            )
-            return True
-        else:
-            logger.debug(
-                f"{file_path.name} is not stable yet "
-                f"(modified {time_since_modified:.1f}s ago < {stability_seconds}s)"
-            )
-            return False
-    except Exception as e:
-        logger.warning(f"Failed to check file stability for {file_path}: {e}")
+def is_file_stable(file_path: Path, stability_seconds: float, earlier: FileState | None) -> bool:
+    """
+    Check that the file's size and modification time haven't changed for `stability_seconds`.
+
+    The modification time alone can't tell: a copy may set it to the source's time before it has
+    written the content. So `earlier` must have been read at least `stability_seconds` ago; without
+    it, the file counts as not stable yet. A different file that took the name meanwhile counts as
+    a change, even with the same size and modification time.
+    """
+    if earlier is None:
+        logger.debug(f"{file_path.name} has no earlier state to compare, not stable yet")
         return False
+
+    current = read_file_state(file_path)
+    if current is None:
+        return False
+
+    waited = current.read_at - earlier.read_at
+    if waited < stability_seconds:
+        logger.debug(
+            f"{file_path.name} is not stable yet (watched {waited:.1f}s < {stability_seconds}s)"
+        )
+        return False
+    if (current.inode, current.size, current.mtime_ns) != (
+        earlier.inode,
+        earlier.size,
+        earlier.mtime_ns,
+    ):
+        logger.debug(f"{file_path.name} is not stable yet (changed in the last {waited:.1f}s)")
+        return False
+
+    logger.debug(f"{file_path.name} is stable (unchanged for {waited:.1f}s)")
+    return True
 
 
 def has_ready_file(file_path: Path) -> bool:
@@ -76,7 +92,12 @@ def has_ready_file(file_path: Path) -> bool:
     return exists
 
 
-def is_file_ready(file_path: Path, require_ready_file: bool, stability_seconds: float) -> bool:
+def is_file_ready(
+    file_path: Path,
+    require_ready_file: bool,
+    stability_seconds: float,
+    earlier: FileState | None,
+) -> bool:
     """
     Determine if file is ready for processing.
 
@@ -84,6 +105,7 @@ def is_file_ready(file_path: Path, require_ready_file: bool, stability_seconds: 
         file_path: Path to file to check
         require_ready_file: If True, require .ready sidecar file
         stability_seconds: Seconds file must be stable if not using ready file
+        earlier: The file's state read at least `stability_seconds` ago, if not using ready file
 
     Returns:
         True if file is ready to process
@@ -91,7 +113,7 @@ def is_file_ready(file_path: Path, require_ready_file: bool, stability_seconds: 
     if require_ready_file:
         return has_ready_file(file_path)
     else:
-        return is_file_stable(file_path, stability_seconds)
+        return is_file_stable(file_path, stability_seconds, earlier)
 
 
 def free_path(path: Path) -> Path:

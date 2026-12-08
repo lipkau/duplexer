@@ -3,6 +3,7 @@
 import os
 from unittest.mock import patch
 
+import click
 import pytest
 
 from duplexer.cli import (
@@ -82,6 +83,17 @@ class TestLoadWatchConfig:
             config = load_watch_config(None, 0.0, None)
 
         assert config.stability_seconds == 0.0
+
+    @pytest.mark.parametrize("value", ["nan", "inf", "-inf"])
+    def test_rejects_a_stability_interval_that_isnt_finite(self, value):
+        """The watcher can't wait a NaN or infinite interval, from the environment or the CLI."""
+        with (
+            patch.dict(os.environ, {"FILE_STABILITY_SECONDS": value}),
+            pytest.raises(click.BadParameter),
+        ):
+            load_watch_config(None, None, None)
+        with pytest.raises(click.BadParameter):
+            load_watch_config(None, float(value), None)
 
     def test_env_var_config(self):
         """Test loading config from environment variables."""
