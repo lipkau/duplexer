@@ -85,6 +85,10 @@ class ProcessingHandler(FileSystemEventHandler):
         # Pending files: {path: timer}
         self.pending_files: dict[Path, threading.Timer] = {}
         self.pending_lock = threading.Lock()
+        # Callbacks that are running, so shutdown can wait for them. Guarded by pending_lock.
+        self._processing = 0
+        self._idle = threading.Condition(self.pending_lock)
+        self._stopping = False
 
     def on_created(self, event: FileSystemEvent) -> None:
         """Handle file creation events."""
@@ -161,6 +165,8 @@ class ProcessingHandler(FileSystemEventHandler):
             return
 
         with self.pending_lock:
+            if self._stopping:
+                return
             if file_path in self.pending_files:
                 # File already pending, cancel old timer and reschedule
                 old_timer = self.pending_files[file_path]
@@ -198,8 +204,13 @@ class ProcessingHandler(FileSystemEventHandler):
                 return
 
             ready = is_file_ready(file_path, self.require_ready_file, self.stability_seconds)
+            # Checked last: the stop signal can arrive during the checks above, in the startup check
+            # on the main thread, or after this timer fired.
+            if self._stopping:
+                return
             if ready:
                 self.processed_files.add(file_path)
+                self._processing += 1
 
         if not ready:
             # In ready-file mode, the .ready file's own event triggers the next check. Otherwise
@@ -217,12 +228,33 @@ class ProcessingHandler(FileSystemEventHandler):
             self.process_callback(file_path)
         except Exception as e:
             logger.error(f"Failed to process {file_path.name}: {e}")
-
-        with self.pending_lock:
-            replaced = _forget_if_left(file_path, identity_before, self.processed_files)
+        finally:
+            with self.pending_lock:
+                replaced = _forget_if_left(file_path, identity_before, self.processed_files)
+                self._processing -= 1
+                self._idle.notify_all()
         if replaced:
             # Events for this path were ignored during processing, so check the new file now.
             self._mark_pending(file_path)
+
+    def stop_new_checks(self) -> None:
+        """Start no further checks. Safe in a signal handler: it neither waits nor takes the lock."""
+        self._stopping = True
+
+    def shutdown(self) -> None:
+        """Cancel checks that haven't started, and wait for files being processed to finish.
+
+        Timers are daemon threads, so without this wait the process would exit in the middle of a
+        run. The wait has no limit of its own: the container's stop timeout bounds it.
+        """
+        self.stop_new_checks()
+        with self._idle:
+            for timer in self.pending_files.values():
+                timer.cancel()
+            self.pending_files.clear()
+            if self._processing:
+                logger.info(f"Waiting for {self._processing} file(s) being processed")
+            self._idle.wait_for(lambda: self._processing == 0)
 
 
 class FileWatcher:
@@ -259,6 +291,7 @@ class FileWatcher:
         self.use_polling = use_polling or not WATCHDOG_AVAILABLE
         self.running = False
         self.observer: BaseObserver | None = None
+        self.handler: ProcessingHandler | None = None
         self.processed_files: set[Path] = set()
 
         # Setup signal handlers for graceful shutdown
@@ -334,7 +367,7 @@ class FileWatcher:
         logger.info(f"Watching {self.input_dir} with watchdog")
         self.running = True
 
-        handler = ProcessingHandler(
+        handler = self.handler = ProcessingHandler(
             pattern=self.pattern,
             process_callback=self.process_callback,
             require_ready_file=self.require_ready_file,
@@ -362,6 +395,7 @@ class FileWatcher:
         except KeyboardInterrupt:
             logger.info("Interrupted by user")
         finally:
+            handler.shutdown()
             if self.observer:
                 self.observer.stop()
                 self.observer.join()
@@ -381,7 +415,13 @@ class FileWatcher:
             self.watch_observer()
 
     def stop(self) -> None:
-        """Stop watching."""
+        """Stop watching. `watch()` returns once the files being processed are done.
+
+        This runs in the signal handler, possibly while the main thread holds the handler's lock
+        in the startup check, so it must not wait or take that lock itself.
+        """
         self.running = False
+        if self.handler:
+            self.handler.stop_new_checks()
         if self.observer:
             self.observer.stop()
