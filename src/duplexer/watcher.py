@@ -55,8 +55,8 @@ def _is_watching(observer: BaseObserver) -> bool:
     Its emitter threads read the filesystem and its own thread dispatches what they read; an
     emitter ends on its own, for example when the watched directory is removed.
     """
-    # One copy, taken in a single C call: stop() clears the live set, and the signal handler can
-    # call it between two steps of a Python loop over it.
+    # One copy, taken in a single C call: the observer's stop() clears the live set, and another
+    # thread can call it between two steps of a Python loop over it.
     emitters = tuple(observer.emitters)
     return observer.is_alive() and bool(emitters) and all(e.is_alive() for e in emitters)
 
@@ -475,11 +475,11 @@ class FileWatcher:
         """Stop watching. `watch()` returns once the files being processed are done.
 
         This runs in the signal handler, possibly while the main thread holds the handler's lock
-        in the startup check, so it must not wait or take that lock itself.
+        in the startup check, so it only sets flags. `watch()` stops the observer itself: a second
+        signal could arrive while `Observer.stop()` holds locks that aren't reentrant, and calling
+        it again from that signal's handler, on the same thread, could deadlock.
         """
         self.running = False
         self._stop_requested = True
         if self.handler:
             self.handler.stop_new_checks()
-        if self.observer:
-            self.observer.stop()

@@ -2,11 +2,12 @@
 
 import os
 import shutil
+import signal
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from threading import Event, Thread
+from threading import Event, Lock, Thread
 
 import pytest
 from watchdog.events import FileMovedEvent
@@ -451,8 +452,6 @@ def test_watcher_handles_rapid_file_modifications(temp_dirs, held_timers, readin
 
 def test_watcher_signal_handler_registration(temp_dirs):
     """Test that signal handlers are registered correctly on initialization."""
-    import signal
-
     # Save original handlers
     original_sigterm = signal.getsignal(signal.SIGTERM)
     original_sigint = signal.getsignal(signal.SIGINT)
@@ -899,6 +898,45 @@ def test_watch_returns_after_the_running_file(temp_dirs, tmp_path):
     assert events == ["start first.pdf", "end first.pdf"]
 
 
+def test_watcher_returns_after_a_second_stop_signal_while_the_observer_stops(temp_dirs):
+    """Test that a stop signal arriving while the observer stops doesn't stop it again.
+
+    The observer's stop() holds locks that aren't reentrant. A second signal, such as Ctrl+C after
+    `docker stop`, runs its handler on the thread that is inside that call.
+    """
+    watcher = FileWatcher(
+        input_dir=temp_dirs["ingest"],
+        process_callback=lambda path: None,
+        stability_seconds=0.05,
+    )
+    signals_during_stop: list[int] = []
+
+    with watching(watcher) as watcher_thread:
+        observer = watcher.observer
+        assert observer is not None
+        stop_observer = observer.stop
+        inside_stop = Lock()  # not reentrant, as the observer's own
+
+        def stop() -> None:
+            # A timeout instead of the deadlock, so the test fails rather than hangs.
+            assert inside_stop.acquire(timeout=2), "stopped the observer inside its own stop()"
+            try:
+                if not signals_during_stop:
+                    signals_during_stop.append(signal.SIGINT)
+                    watcher._signal_handler(signal.SIGINT, None)
+                stop_observer()
+            finally:
+                inside_stop.release()
+
+        observer.stop = stop
+        watcher._signal_handler(signal.SIGTERM, None)
+
+        watcher_thread.join(timeout=5)
+        assert not watcher_thread.is_alive()
+    assert signals_during_stop == [signal.SIGINT]
+    assert not observer.is_alive()
+
+
 def test_watcher_stop_lets_no_check_start_a_file(temp_dirs, monkeypatch):
     """Test that a check due right after a stop, before the watch loop wakes up, does nothing."""
     import duplexer.io_utils
@@ -1115,7 +1153,7 @@ def test_is_watching_survives_a_stop_while_it_checks_the_emitters():
 
     class Emitter:
         def is_alive(self) -> bool:
-            observer.emitters.clear()  # as observer.stop() does, from the signal handler
+            observer.emitters.clear()  # as observer.stop() does, from another thread
             return True
 
     class Observer:
