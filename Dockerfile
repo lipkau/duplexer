@@ -62,9 +62,7 @@ FROM runtime AS testing
 
 USER root
 
-# The runtime stage has no pip, so bootstrap it from the standard library. Some dev tools
-# (PyYAML, via pre-commit) have no wheels for this Python yet and need a compiler.
-RUN apk add --no-cache build-base
+# The runtime stage has no pip, so bootstrap it from the standard library.
 COPY . ./
 RUN python -m ensurepip \
   && python -m pip install --no-cache-dir .[dev]
