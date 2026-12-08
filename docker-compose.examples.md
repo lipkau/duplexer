@@ -34,6 +34,8 @@ cp scan.pdf scans/
 docker compose logs -f duplexer
 ```
 
+Duplexer's output files are readable only by UID 1000. If you are another user, read them with `sudo`.
+
 ## Integration with paperless-ngx
 
 Duplexer writes straight into paperless-ngx's consume folder, which paperless then picks up like any other new file.
@@ -59,5 +61,5 @@ services:
 
 Point the scanner's manual-duplex output at `duplex-scans/` and keep single-sided scans going to `consume/` directly.
 As in the minimal example, create `duplex-scans/` before starting so that both UID 1000 and you can write to it, and
-let UID 1000 write to `consume/`. Duplexer's output files are readable only by UID 1000, which is also the user
-paperless-ngx runs as unless you change its `USERMAP_UID`; keep the two the same.
+let UID 1000 write to `consume/`. Because Duplexer's output is readable only by UID 1000, paperless-ngx must run as
+that user too, which it does unless you change its `USERMAP_UID`.
