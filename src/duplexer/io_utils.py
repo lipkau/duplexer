@@ -23,8 +23,9 @@ def ensure_dir(path: Path) -> None:
 
 @dataclass(frozen=True)
 class FileState:
-    """A file's size and modification time, and when they were read (`time.monotonic()`)."""
+    """A file's inode, size and modification time, and when they were read (`time.monotonic()`)."""
 
+    inode: int
     size: int
     mtime_ns: int
     read_at: float
@@ -36,7 +37,7 @@ def read_file_state(file_path: Path) -> FileState | None:
         stat = file_path.stat()
     except OSError:
         return None
-    return FileState(stat.st_size, stat.st_mtime_ns, time.monotonic())
+    return FileState(stat.st_ino, stat.st_size, stat.st_mtime_ns, time.monotonic())
 
 
 def is_file_stable(file_path: Path, stability_seconds: float, earlier: FileState | None) -> bool:
@@ -45,7 +46,8 @@ def is_file_stable(file_path: Path, stability_seconds: float, earlier: FileState
 
     The modification time alone can't tell: a copy may set it to the source's time before it has
     written the content. So `earlier` must have been read at least `stability_seconds` ago; without
-    it, the file counts as not stable yet.
+    it, the file counts as not stable yet. A different file that took the name meanwhile counts as
+    a change, even with the same size and modification time.
     """
     if earlier is None:
         logger.debug(f"{file_path.name} has no earlier state to compare, not stable yet")
@@ -61,7 +63,11 @@ def is_file_stable(file_path: Path, stability_seconds: float, earlier: FileState
             f"{file_path.name} is not stable yet (watched {waited:.1f}s < {stability_seconds}s)"
         )
         return False
-    if (current.size, current.mtime_ns) != (earlier.size, earlier.mtime_ns):
+    if (current.inode, current.size, current.mtime_ns) != (
+        earlier.inode,
+        earlier.size,
+        earlier.mtime_ns,
+    ):
         logger.debug(f"{file_path.name} is not stable yet (changed in the last {waited:.1f}s)")
         return False
 

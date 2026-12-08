@@ -18,8 +18,8 @@ These protect users' scans, so keep them when changing `interleave.py`, `io_util
 - Write output to a temporary file and rename it into place. Never leave a partial PDF in `/completed`.
 - Archive the original only after the output exists. A file that fails goes to `/ingest/failed` with a log line naming
   the file and the reason.
-- Process a file only once it is stable (size and modification time unchanged while Duplexer watched it for
-  `FILE_STABILITY_SECONDS`, or its `.ready` file exists in ready-file mode). A modification time in the past doesn't
+- Process a file only once it is stable (the same file, with size and modification time unchanged while Duplexer
+  watched it for `FILE_STABILITY_SECONDS`, or its `.ready` file exists in ready-file mode). A modification time in the past doesn't
   make a file stable: a copy can set it before the content is written. Never process a `.ready` file as a PDF.
 - Never reprocess a completed file: a restart in the middle of a run must not create duplicates. The publish record in
   `/ingest/archive/.publishing` lets the next attempt finish an interrupted run instead.

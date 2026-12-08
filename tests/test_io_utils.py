@@ -50,6 +50,16 @@ def test_is_file_stable(tmp_path):
     os.utime(test_file, (an_hour_ago, an_hour_ago))
     assert not is_file_stable(test_file, 1.0, a_second_ago)
 
+    # A different file that took the name with the same size and modification time is a change
+    state = read_file_state(test_file)
+    assert state is not None
+    a_second_ago = replace(state, read_at=state.read_at - 1.0)
+    replacement = tmp_path / "replacement.txt"
+    replacement.write_bytes(test_file.read_bytes())
+    os.utime(replacement, ns=(state.mtime_ns, state.mtime_ns))
+    replacement.replace(test_file)
+    assert not is_file_stable(test_file, 1.0, a_second_ago)
+
     # Test non-existent file
     assert read_file_state(tmp_path / "nonexistent.txt") is None
     assert not is_file_stable(tmp_path / "nonexistent.txt", 1.0, a_second_ago)

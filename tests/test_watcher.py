@@ -21,6 +21,7 @@ def _growing_under_an_old_modification_time(path: Path) -> Iterator[None]:
     That is what a copy does that sets the source's time before it has written the content.
     """
     an_hour_ago = time.time() - 3600
+    backdated = Event()
     stop = Event()
 
     def grow():
@@ -28,11 +29,14 @@ def _growing_under_an_old_modification_time(path: Path) -> Iterator[None]:
             with path.open("ab") as f:
                 f.write(b"%")
             os.utime(path, (an_hour_ago, an_hour_ago))
+            backdated.set()
             stop.wait(0.02)
 
     writer = Thread(target=grow, daemon=True)
     writer.start()
     try:
+        # Without the old modification time in place, a check would skip the file for being recent.
+        assert backdated.wait(timeout=5)
         yield
     finally:
         stop.set()

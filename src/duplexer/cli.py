@@ -368,7 +368,10 @@ def create_process_callback(
 @click.option(
     "--once",
     is_flag=True,
-    help="Process the files that are ready now and exit; files not ready yet wait for the next run",
+    help=(
+        "Process the files that are ready and exit; files not ready yet wait for the next run. "
+        "Unless ready files are required, new files are first watched for the stability interval"
+    ),
 )
 @click.option("--stability-seconds", type=float, help="File stability wait time")
 @click.option("--pattern", type=str, help="File pattern to watch (e.g., '*.pdf')")
