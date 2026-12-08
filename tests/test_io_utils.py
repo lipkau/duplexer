@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+import duplexer.io_utils
 from duplexer.cli import _publish
 from duplexer.io_utils import (
     cleanup_ready_file,
@@ -147,8 +148,9 @@ def test_two_moves_to_the_same_name_at_the_same_time_keep_both_files(tmp_path, m
         source.parent.mkdir()
         source.write_text(source.parent.name)
 
-    # Hold the first move after it has chosen its name, until the second has had its chance.
+    # Hold the first move after it has chosen its name, until the second is choosing its own.
     first_is_moving, release_first = threading.Event(), threading.Event()
+    second_is_choosing = threading.Event()
 
     def held_if_first(real_move):
         def move_file(self, target):
@@ -159,19 +161,48 @@ def test_two_moves_to_the_same_name_at_the_same_time_keep_both_files(tmp_path, m
 
         return move_file
 
+    real_exists = Path.exists
+
+    def exists(self, *args, **kwargs):
+        taken = real_exists(self, *args, **kwargs)
+        if first_is_moving.is_set() and self.parent == dest_dir and not taken:
+            second_is_choosing.set()  # It has found a free name and will move there next.
+        return taken
+
+    class SignallingLock:
+        """The move lock, saying when the second move starts waiting for it."""
+
+        def __init__(self, lock):
+            self.lock = lock
+
+        def __enter__(self):
+            if first_is_moving.is_set():
+                second_is_choosing.set()
+            return self.lock.__enter__()
+
+        def __exit__(self, *exc):
+            return self.lock.__exit__(*exc)
+
     monkeypatch.setattr(Path, "rename", held_if_first(Path.rename))
     monkeypatch.setattr(Path, "replace", held_if_first(Path.replace))
+    monkeypatch.setattr(Path, "exists", exists)
+    monkeypatch.setattr(
+        duplexer.io_utils, "_move_lock", SignallingLock(duplexer.io_utils._move_lock)
+    )
 
-    first_move = threading.Thread(target=move, args=(first, dest_dir))
+    # Daemon threads, so a move that never finishes fails the test instead of hanging pytest.
+    first_move = threading.Thread(target=move, args=(first, dest_dir), daemon=True)
     first_move.start()
     assert first_is_moving.wait(5)
-    second_move = threading.Thread(target=move, args=(second, dest_dir))
+    second_move = threading.Thread(target=move, args=(second, dest_dir), daemon=True)
     second_move.start()
-    second_move.join(0.5)  # Without the lock, the second move picks the same name and lands first.
+    assert second_is_choosing.wait(5)
     release_first.set()
     first_move.join(5)
     second_move.join(5)
 
+    assert not first_move.is_alive()
+    assert not second_move.is_alive()
     assert sorted(f.read_text() for f in dest_dir.iterdir()) == ["earlier", "first", "second"]
 
 
