@@ -10,6 +10,9 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from watchdog.events import FileSystemEvent, FileSystemEventHandler
+from watchdog.observers import Observer
+
 from duplexer.io_utils import FileState, read_file_state
 
 if TYPE_CHECKING:
@@ -44,18 +47,6 @@ def _forget_if_left(
         return False
     processed_files.discard(file_path)
     return identity_after is not None
-
-
-# Try to import watchdog, fall back to polling if unavailable
-try:
-    from watchdog.events import FileSystemEvent, FileSystemEventHandler
-    from watchdog.observers import Observer
-
-    WATCHDOG_AVAILABLE = True
-    logger.debug("Using watchdog for file system monitoring")
-except ImportError:
-    WATCHDOG_AVAILABLE = False
-    logger.debug("Watchdog not available, will use polling")
 
 
 class ProcessingHandler(FileSystemEventHandler):
@@ -278,10 +269,8 @@ class FileWatcher:
         input_dir: Path,
         process_callback: Callable[[Path], None],
         pattern: str = "*.pdf",
-        poll_interval: float = 2.0,
         stability_seconds: float = 5.0,
         require_ready_file: bool = False,
-        use_polling: bool = False,
     ):
         """
         Initialize file watcher.
@@ -290,18 +279,14 @@ class FileWatcher:
             input_dir: Directory to watch
             process_callback: Function to call for each file
             pattern: Glob pattern for files to watch
-            poll_interval: Polling interval in seconds
             stability_seconds: Time file must be stable before processing
             require_ready_file: If True, require .ready sidecar file
-            use_polling: If True, force polling even if watchdog is available
         """
         self.input_dir = input_dir
         self.process_callback = process_callback
         self.pattern = pattern
-        self.poll_interval = poll_interval
         self.stability_seconds = stability_seconds
         self.require_ready_file = require_ready_file
-        self.use_polling = use_polling or not WATCHDOG_AVAILABLE
         self.running = False
         # Set by stop(). Unlike `running`, it is also seen by `scan_once()` on its own (`--once`).
         self._stop_requested = False
@@ -313,9 +298,7 @@ class FileWatcher:
         signal.signal(signal.SIGTERM, self._signal_handler)
         signal.signal(signal.SIGINT, self._signal_handler)
 
-        logger.info(
-            f"FileWatcher initialized: {input_dir} (pattern={pattern}, polling={self.use_polling})"
-        )
+        logger.info(f"FileWatcher initialized: {input_dir} (pattern={pattern})")
 
     def _signal_handler(self, signum: int, frame) -> None:
         """Handle shutdown signals."""
@@ -381,23 +364,8 @@ class FileWatcher:
 
         return processed_count
 
-    def watch_polling(self) -> None:
-        """Watch directory using polling."""
-        logger.info(f"Watching {self.input_dir} with polling (interval={self.poll_interval}s)")
-        self.running = True
-
-        try:
-            while self.running:
-                self.scan_once()
-                time.sleep(self.poll_interval)
-        except KeyboardInterrupt:
-            logger.info("Interrupted by user")
-        finally:
-            self.running = False
-            logger.info("Polling watcher stopped")
-
-    def watch_observer(self) -> None:
-        """Watch directory using watchdog observer."""
+    def watch(self) -> None:
+        """Watch the directory until stopped. Files already in it are processed once ready."""
         logger.info(f"Watching {self.input_dir} with watchdog")
         self.running = True
 
@@ -408,6 +376,8 @@ class FileWatcher:
             stability_seconds=self.stability_seconds,
         )
 
+        # inotify events work on /ingest, a local bind mount. A filesystem without events, such as
+        # a network share, would need watchdog's PollingObserver here instead.
         self.observer = Observer()
         self.observer.schedule(handler, str(self.input_dir), recursive=False)
         self.observer.start()
@@ -437,18 +407,6 @@ class FileWatcher:
                 self.observer.join()
             self.running = False
             logger.info("Watchdog observer stopped")
-
-    def watch(self) -> None:
-        """
-        Start watching directory continuously.
-
-        Uses watchdog if available and not disabled, otherwise falls back to polling. Either
-        way, files already in the directory are processed once they are ready.
-        """
-        if self.use_polling:
-            self.watch_polling()
-        else:
-            self.watch_observer()
 
     def stop(self) -> None:
         """Stop watching. `watch()` returns once the files being processed are done.

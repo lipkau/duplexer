@@ -26,7 +26,7 @@ These protect users' scans, so keep them when changing `interleave.py`, `io_util
 - A reused filename is a new scan. Never skip it, and never overwrite an output still in `/completed`.
 - Keep page sizes, rotations and metadata (title, author, creator).
 - Stream pages; don't hold every page of a large PDF in memory at once.
-- Watching is event-driven (watchdog plus timers). Polling is only the fallback for filesystems without events.
+- Watching is event-driven (watchdog plus timers).
 - Raise `DuplexError` or a subclass such as `InvalidPageCountError` for bad input.
 
 ## Code layout
