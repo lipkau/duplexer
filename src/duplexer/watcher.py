@@ -149,7 +149,10 @@ class ProcessingHandler(FileSystemEventHandler):
             self.processed_files.discard(file_path)
 
     def _mark_pending(self, file_path: Path) -> None:
-        """Mark a file as pending for stability check."""
+        """Schedule a readiness check of the file, replacing one already scheduled.
+
+        A `.ready` file schedules the check of its PDF.
+        """
         if file_path.name.endswith(".ready"):
             # A sidecar file signals that its PDF is complete: check the PDF.
             file_path = file_path.with_name(file_path.name.removesuffix(".ready"))

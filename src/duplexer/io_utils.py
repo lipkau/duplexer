@@ -212,7 +212,7 @@ def get_output_path(input_path: Path, output_dir: Path, output_suffix: str) -> P
 
 
 def cleanup_ready_file(file_path: Path) -> None:
-    """Remove the `.ready` sidecar of `file_path`, if any. A failure is logged, not raised."""
+    """Remove the `.ready` sidecar of `file_path`, if any. A failure to remove it is logged."""
     ready_path = Path(str(file_path) + ".ready")
     if ready_path.exists():
         try:
