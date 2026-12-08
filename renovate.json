@@ -3,5 +3,44 @@
   "extends": [
     "github>lipkau/gh-tools//renovate/default",
     "github>lipkau/gh-tools//renovate/container-release"
+  ],
+  "pip-compile": {
+    "description": "The image installs requirements.lock; the pip-compile manager reruns the uv command in its header",
+    "managerFilePatterns": ["/(^|/)requirements\\.lock$/"]
+  },
+  "packageRules": [
+    {
+      "description": "The image ships the lock, so label its updates like the container-release preset labels pyproject.toml, which doesn't cover the pip-compile manager. Lock file maintenance moves versions within the ranges, a compatible change",
+      "matchManagers": ["pip-compile"],
+      "matchUpdateTypes": [
+        "patch",
+        "digest",
+        "pin",
+        "pinDigest",
+        "lockFileMaintenance"
+      ],
+      "addLabels": ["release:patch"],
+      "commitBody": "Release: patch"
+    },
+    {
+      "matchManagers": ["pip-compile"],
+      "matchUpdateTypes": ["minor"],
+      "matchCurrentVersion": "!/^v?0\\./",
+      "addLabels": ["release:patch"],
+      "commitBody": "Release: patch"
+    },
+    {
+      "matchManagers": ["pip-compile"],
+      "matchUpdateTypes": ["minor"],
+      "matchCurrentVersion": "/^v?0\\./",
+      "addLabels": ["release:review"],
+      "automerge": false
+    },
+    {
+      "matchManagers": ["pip-compile"],
+      "matchUpdateTypes": ["major", "replacement", "rollback", "bump"],
+      "addLabels": ["release:review"],
+      "automerge": false
+    }
   ]
 }

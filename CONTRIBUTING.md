@@ -30,6 +30,22 @@ Otherwise, review the unpublished changes and get approval for an explicit `vX.Y
 current `main` commit. A tag push starts no image build. Run CI on `main` to publish the reviewed
 baseline.
 
+## Runtime dependencies
+
+The image installs the runtime dependencies only from `requirements.lock`, which pins each one
+with its hashes. After you change `dependencies` in `pyproject.toml`, regenerate the lock with
+[uv](https://docs.astral.sh/uv/) and commit both files:
+
+```bash
+uv pip compile --universal --generate-hashes --python-version=3.15 --output-file=requirements.lock pyproject.toml
+```
+
+Keep the command as written: Renovate reruns it from the lock file's header to update the lock,
+and accepts only some options, each with `=` before its value. Change `--python-version` when the
+base image moves to another Python release. Like Renovate, take only releases at least three days
+old: set `UV_EXCLUDE_NEWER` to a time three days ago. An environment variable stays out of the
+header.
+
 ## Version
 
 The repository holds no version number. A checkout reports a development version from Git, such

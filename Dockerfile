@@ -22,11 +22,15 @@ ARG VERSION=
 
 # Install the package into site-packages from a bind mount of the build context, so no copy of
 # the sources stays in the image. `rw` lets setuptools write its build files; they are discarded.
+# The runtime dependencies come only from the hashed lock, so every build of a commit ships the
+# same libraries; `--no-deps` keeps pip from resolving the ranges in pyproject.toml again.
 # pip is only needed for this step, so remove it afterwards to keep pip and the packages it
 # vendors out of the image.
 RUN --mount=type=bind,target=/tmp/duplexer-src,rw \
   if [ -n "$VERSION" ]; then export SETUPTOOLS_SCM_PRETEND_VERSION="${VERSION#v}"; fi \
-  && pip install --no-cache-dir --disable-pip-version-check --no-compile /tmp/duplexer-src \
+  && pip install --no-cache-dir --disable-pip-version-check --no-compile \
+    --require-hashes -r /tmp/duplexer-src/requirements.lock \
+  && pip install --no-cache-dir --disable-pip-version-check --no-compile --no-deps /tmp/duplexer-src \
   && pip uninstall -y pip
 
 # Create non-root user and volume mount points
@@ -66,9 +70,12 @@ RUN python -m duplexer --help \
 USER root
 WORKDIR /app
 
-# The runtime stage has no pip, so bootstrap it from the standard library.
+# The runtime stage has no pip, so bootstrap it from the standard library. `pip check` runs
+# before the dev install could add what's missing: it fails when the lock lacks a dependency
+# from pyproject.toml or pins a version outside its range.
 COPY . ./
 RUN python -m ensurepip \
+  && python -m pip check \
   && python -m pip install --no-cache-dir .[dev]
 
 RUN python -m pytest -m "not slow"

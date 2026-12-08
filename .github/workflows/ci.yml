@@ -37,6 +37,7 @@ jobs:
         Dockerfile
         .dockerignore
         pyproject.toml
+        requirements.lock
         src/
 
   quality:
