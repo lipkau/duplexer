@@ -93,7 +93,11 @@ def _finish_interrupted_run(
 def _quarantine(file_path: Path, failed_dir: Path, tmp_path: Path | None) -> None:
     """Move a failed input to `failed_dir`, leaving no temporary output or ready file behind."""
     if tmp_path is not None:
-        tmp_path.unlink(missing_ok=True)
+        # Best effort: an input left in /ingest would be retried, and fail, on every scan.
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError as e:
+            logger.warning(f"Failed to remove temporary output {tmp_path.name}: {e}")
     safe_move(file_path, failed_dir)
     cleanup_ready_file(file_path)
 
