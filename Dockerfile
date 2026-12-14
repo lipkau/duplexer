@@ -1,5 +1,5 @@
 # Stage 1: Runtime image (the only published image)
-FROM python:3.15-alpine@sha256:0f9552bb28711333da16915ec146f5e6bb44a7fdac9ced15dc17c2e0206346dd AS runtime
+FROM python:3.15-alpine@sha256:ea999940db7b53a00bca06859e4f9e029f432f6c9a30a5138ef3a6e74925d568 AS runtime
 
 # OCI image labels
 LABEL org.opencontainers.image.title="Duplexer" \
