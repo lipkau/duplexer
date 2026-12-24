@@ -2,6 +2,7 @@
 
 import logging
 from pathlib import Path
+from typing import BinaryIO
 
 from pypdf import PdfReader, PdfWriter
 
@@ -63,8 +64,22 @@ def interleave_duplex(
         f"Options: reverse_backs={reverse_backs}, insert_blank_lastback={insert_blank_lastback}"
     )
 
+    # Given a path, pypdf would read the whole file into memory and then keep the page contents
+    # there a second time.
     try:
-        reader = PdfReader(input_path)
+        source = open(input_path, "rb")  # noqa: SIM115
+    except OSError as e:
+        raise DuplexError(f"Failed to read PDF: {e}") from e
+    with source:
+        _interleave(source, output_path, reverse_backs, insert_blank_lastback)
+
+
+def _interleave(
+    source: BinaryIO, output_path: Path, reverse_backs: bool, insert_blank_lastback: bool
+) -> None:
+    """Do the work of `interleave_duplex` on the opened input, which must stay open meanwhile."""
+    try:
+        reader = PdfReader(source)
     except Exception as e:
         raise DuplexError(f"Failed to read PDF: {e}") from e
 

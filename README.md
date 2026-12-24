@@ -46,6 +46,9 @@ On `docker stop`, Duplexer finishes the scans it is processing, then exits. Dock
 seconds by default; if a large scan takes longer, raise the limit with `docker stop --timeout` or Compose's
 `stop_grace_period`. A scan cut short is processed again, or its run finished, on the next start.
 
+While it processes a scan, Duplexer needs about the size of the PDF in memory, on top of the 30 MB it uses when idle.
+Two scans that arrive together are processed at the same time.
+
 ## Quick Start with Docker
 
 Pull and run:

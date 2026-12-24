@@ -25,7 +25,7 @@ These protect users' scans, so keep them when changing `interleave.py`, `io_util
   `/ingest/archive/.publishing` lets the next attempt finish an interrupted run instead.
 - A reused filename is a new scan. Never skip it, and never overwrite an output still in `/completed`.
 - Keep page sizes, rotations and metadata (title, author, creator).
-- Stream pages; don't hold every page of a large PDF in memory at once.
+- Hold a scan's data in memory only once: open the input and pass pypdf the file, not its path.
 - Watching is event-driven (watchdog plus timers).
 - Raise `DuplexError` or a subclass such as `InvalidPageCountError` for bad input.
 
