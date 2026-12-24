@@ -46,6 +46,25 @@ def test_live_file_watching(temp_dirs, tmp_path):
     assert processed == ["test.pdf"]
 
 
+def test_watcher_processes_uppercase_extensions(temp_dirs, tmp_path):
+    """Test that `*.pdf` also takes the `.PDF` that many scanners write, waiting or new."""
+    source_pdf = tmp_path / "source.pdf"
+    create_test_pdf(source_pdf, ["F1", "B1"])
+    shutil.copy(source_pdf, temp_dirs["ingest"] / "WAITING.PDF")
+    processed = []
+
+    watcher = FileWatcher(
+        input_dir=temp_dirs["ingest"],
+        process_callback=lambda path: processed.append(path.name),
+        pattern="*.pdf",
+        stability_seconds=0.2,
+    )
+    with watching(watcher):
+        assert wait_until(lambda: processed == ["WAITING.PDF"])
+        shutil.copy(source_pdf, temp_dirs["ingest"] / "NEW.PDF")
+        assert wait_until(lambda: processed == ["WAITING.PDF", "NEW.PDF"])
+
+
 def test_live_file_watching_with_modification(temp_dirs, held_timers, readiness_checks):
     """Test that watcher processes file after it becomes stable."""
     processed = []

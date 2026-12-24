@@ -92,7 +92,7 @@ Duplexer uses hardcoded paths inside the container. Mount your directories via D
 | Variable                 | Default   | Description                                                        |
 | ------------------------ | --------- | ------------------------------------------------------------------ |
 | `LOG_LEVEL`              | `INFO`    | Logging: `DEBUG`, `INFO`, `WARNING`, `ERROR`                       |
-| `SCAN_GLOB`              | `*.pdf`   | File pattern to watch (e.g., `scan_*.pdf`, `*.PDF`)                |
+| `SCAN_GLOB`              | `*.pdf`   | File pattern to watch, in any case (e.g., `scan_*.pdf`)            |
 | `FILE_STABILITY_SECONDS` | `5.0`     | Seconds a file's size and modification time must stay unchanged    |
 | `REQUIRE_READY_FILE`     | `false`   | If `true`, only process PDFs with matching `.ready` sidecar file   |
 | `REVERSE_BACKS`          | `true`    | Back pages are in reverse order (normal for manual duplex)         |
