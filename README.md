@@ -30,6 +30,7 @@ reverse order. Duplexer automatically interleaves these pages into the correct o
 - Atomic writes - no partial files
 - Idempotent - won't reprocess already-completed files
 - Handles odd page counts (insert blank page or move to failed)
+- Moves damaged scans to failed instead of publishing them with missing pages or images
 - Flexible file detection (stability-based or .ready sidecar files)
 - Docker-ready with health checks
 
@@ -41,6 +42,11 @@ reverse order. Duplexer automatically interleaves these pages into the correct o
 4. Original is archived to `/ingest/archive`
 
 A scan whose name is already taken gets a number: `scan.duplex_1.pdf` in `/completed`, `scan_1.pdf` in the archive.
+
+A PDF that can't be processed moves to `/ingest/failed`, and the log gives the reason.
+That includes a damaged scan in which a page or something drawn on it is missing.
+Scan or copy it again.
+Other damage, such as inside an image's data, isn't detected.
 
 On `docker stop`, Duplexer finishes the scans it is processing, then exits. Docker kills the container after 10
 seconds by default; if a large scan takes longer, raise the limit with `docker stop --timeout` or Compose's
@@ -85,7 +91,7 @@ Duplexer uses hardcoded paths inside the container. Mount your directories via D
 | `/ingest`         | Input directory for new PDFs     | `-v /path/to/scans:/ingest`     |
 | `/completed`      | Output directory for processed   | `-v /path/to/output:/completed` |
 | `/ingest/archive` | Successfully processed originals | (auto-created)                  |
-| `/ingest/failed`  | Invalid or failed PDFs           | (auto-created)                  |
+| `/ingest/failed`  | Invalid, damaged or failed PDFs  | (auto-created)                  |
 
 ### Environment Variables
 
