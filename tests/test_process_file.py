@@ -108,7 +108,9 @@ def test_process_pdf_file_rejects_a_scan_that_changes_meanwhile(temp_dirs, monke
 
     assert list(temp_dirs["completed"].iterdir()) == []
     assert _pdfs(temp_dirs["archive"]) == []
-    assert (temp_dirs["failed"] / "scan.pdf").read_bytes() == later
+    # The later scan is kept, whether it failed along with this one or waits for a run of its own.
+    [kept] = temp_dirs["ingest"].rglob("scan.pdf")
+    assert kept.read_bytes() == later
     assert "changed while it was being processed" in caplog.text
 
 
