@@ -83,7 +83,8 @@ def _check_complete(reader: PdfReader) -> None:
     """
     total_pages = len(reader.pages)
     page_tree = reader.root_object["/Pages"]
-    expected_pages = page_tree.get("/Count") if isinstance(page_tree, DictionaryObject) else None
+    count = page_tree.get("/Count") if isinstance(page_tree, DictionaryObject) else None
+    expected_pages = count.get_object() if count is not None else None
     # A wrong count alone is harmless when it is too low: no page is missing then.
     if isinstance(expected_pages, int) and total_pages < expected_pages:
         raise DuplexError(

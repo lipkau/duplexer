@@ -164,9 +164,14 @@ def test_interleave_accepts_an_intact_scan_with_images(tmp_path):
     assert len(PdfReader(tmp_path / "output.pdf").pages) == 4
 
 
-def test_interleave_rejects_a_scan_with_a_lost_page(tmp_path):
+@pytest.mark.parametrize("indirect_count", [False, True])
+def test_interleave_rejects_a_scan_with_a_lost_page(tmp_path, indirect_count):
     """Leaving the page out would pair the other fronts and backs wrongly."""
     writer, objects = scan_with_images()
+    if indirect_count:
+        page_tree = writer.root_object["/Pages"]
+        assert isinstance(page_tree, DictionaryObject)
+        page_tree[NameObject("/Count")] = writer._add_object(NumberObject(4))
     write_without(writer, objects[2]["page"], tmp_path / "scan.pdf")
 
     with pytest.raises(DuplexError, match="only 3 of its 4 pages can be read"):
