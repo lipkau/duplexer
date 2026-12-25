@@ -8,6 +8,7 @@ import pytest
 from pypdf import PdfReader, PdfWriter
 
 import duplexer.cli
+import duplexer.interleave
 from conftest import create_test_pdf
 from duplexer.cli import process_pdf_file
 
@@ -86,6 +87,29 @@ def test_process_pdf_file_invalid_pdf(temp_dirs):
     # No output created
     output_pdf = temp_dirs["completed"] / "invalid.duplex.pdf"
     assert not output_pdf.exists()
+
+
+def test_process_pdf_file_rejects_a_scan_that_changes_meanwhile(temp_dirs, monkeypatch, caplog):
+    """The pages are read one by one, so the output could mix the pages of two scans."""
+    input_pdf = temp_dirs["ingest"] / "scan.pdf"
+    create_test_pdf(input_pdf, ["F1", "F2", "B2", "B1"])
+    create_test_pdf(temp_dirs["ingest"] / "later.pdf", ["G1", "G2", "C2", "C1"])
+    later = (temp_dirs["ingest"] / "later.pdf").read_bytes()
+    mtime = input_pdf.stat().st_mtime + 1
+
+    def read_then_overwrite(source):
+        reader = PdfReader(source)
+        input_pdf.write_bytes(later)
+        os.utime(input_pdf, (mtime, mtime))
+        return reader
+
+    monkeypatch.setattr(duplexer.interleave, "PdfReader", read_then_overwrite)
+    _process(input_pdf, temp_dirs)
+
+    assert list(temp_dirs["completed"].iterdir()) == []
+    assert _pdfs(temp_dirs["archive"]) == []
+    assert (temp_dirs["failed"] / "scan.pdf").read_bytes() == later
+    assert "changed while it was being processed" in caplog.text
 
 
 def test_process_pdf_file_odd_pages_no_blank(temp_dirs):

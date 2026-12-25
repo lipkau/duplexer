@@ -1,6 +1,7 @@
 """PDF interleaving logic for duplex scanning."""
 
 import logging
+import os
 from pathlib import Path
 from typing import BinaryIO
 
@@ -78,6 +79,7 @@ def _interleave(
     source: BinaryIO, output_path: Path, reverse_backs: bool, insert_blank_lastback: bool
 ) -> None:
     """Do the work of `interleave_duplex` on the opened input, which must stay open meanwhile."""
+    before = os.fstat(source.fileno())
     try:
         reader = PdfReader(source)
     except Exception as e:
@@ -144,6 +146,11 @@ def _interleave(
 
     # Copy metadata
     copy_metadata(reader, writer)
+
+    # pypdf read the pages from the file one by one, so they may stem from two different scans.
+    after = os.fstat(source.fileno())
+    if (after.st_size, after.st_mtime_ns) != (before.st_size, before.st_mtime_ns):
+        raise DuplexError("PDF changed while it was being processed")
 
     # Write output
     try:

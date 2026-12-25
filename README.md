@@ -48,6 +48,7 @@ seconds by default; if a large scan takes longer, raise the limit with `docker s
 
 While it processes a scan, Duplexer needs about the size of the PDF in memory, on top of the 30 MB it uses when idle.
 Two scans that arrive together are processed at the same time.
+A scan that changes while it is processed moves to `/ingest/failed`, since its pages could be a mix of two scans.
 
 ## Quick Start with Docker
 
