@@ -163,8 +163,15 @@ def _publish_record_path(input_path: Path, archive_dir: Path) -> Path:
 
 
 def _fingerprint(state: FileState) -> dict[str, int]:
-    # Size and modification time tell a scan apart from a later one that reuses its name.
+    # Size and modification time tell a scan apart from a later one that reuses its name. The inode
+    # doesn't: a new file can get the inode of a deleted one, sending the same scan again changes
+    # it, and some network filesystems change it on their own.
     return {"size": state.size, "mtime_ns": state.mtime_ns}
+
+
+def is_same_scan(state: FileState, earlier: FileState) -> bool:
+    """Return True if both states show the same scan, even if it was sent again meanwhile."""
+    return _fingerprint(state) == _fingerprint(earlier)
 
 
 def write_publish_record(

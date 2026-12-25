@@ -1,6 +1,7 @@
 """Tests for process_pdf_file function."""
 
 import os
+import shutil
 import stat
 from pathlib import Path
 
@@ -819,11 +820,30 @@ def test_scan_that_takes_the_name_meanwhile_is_not_archived_unprocessed(
     assert _pdfs(temp_dirs["archive"]) == ["scan.pdf"]
 
 
-def test_scan_that_replaces_a_failing_one_is_not_quarantined(temp_dirs, monkeypatch):
+def test_same_scan_sent_again_meanwhile_is_published_once(temp_dirs, monkeypatch):
+    """A repeated upload that keeps the modification time brings a new inode, not a new scan."""
+    input_pdf = temp_dirs["ingest"] / "scan.pdf"
+    create_test_pdf(input_pdf, ["F1", "B1"])
+
+    def send_again():
+        upload = input_pdf.with_name("upload.part")
+        shutil.copy2(input_pdf, upload)
+        upload.replace(input_pdf)
+
+    _while_interleaving(monkeypatch, send_again)
+
+    _process(input_pdf, temp_dirs)
+
+    assert not input_pdf.exists()
+    assert _pdfs(temp_dirs["archive"]) == ["scan.pdf"]
+
+
+@pytest.mark.parametrize("arrive", [_replace_scan, _overwrite_scan])
+def test_scan_that_replaces_a_failing_one_is_not_quarantined(temp_dirs, monkeypatch, arrive):
     """The rescan of a scan with a missing page doesn't fail along with it."""
     input_pdf = temp_dirs["ingest"] / "scan.pdf"
     create_test_pdf(input_pdf, ["F1", "F2", "B2"])
-    _while_interleaving(monkeypatch, lambda: _replace_scan(input_pdf, ["F1", "F2", "B2", "B1"]))
+    _while_interleaving(monkeypatch, lambda: arrive(input_pdf, ["F1", "F2", "B2", "B1"]))
 
     _process(input_pdf, temp_dirs)
 

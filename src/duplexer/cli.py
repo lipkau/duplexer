@@ -18,6 +18,7 @@ from duplexer.io_utils import (
     create_temp_file,
     ensure_dir,
     get_output_path,
+    is_same_scan,
     move_to_free_path,
     read_file_state,
     read_publish_record,
@@ -82,7 +83,7 @@ def _leave_new_scan(scan: _Scan) -> None:
 def _archive_original(scan: _Scan, archive_dir: Path) -> None:
     file_path = scan.path
     current = read_file_state(file_path)
-    if current is not None and current != scan.state:
+    if current is not None and not is_same_scan(current, scan.state):
         _leave_new_scan(scan)
         remove_publish_record(file_path, archive_dir)
     elif safe_move(file_path, archive_dir):
@@ -125,10 +126,8 @@ def _quarantine(scan: _Scan, failed_dir: Path, tmp_path: Path | None) -> None:
             tmp_path.unlink(missing_ok=True)
         except OSError as e:
             logger.warning(f"Failed to remove temporary output {tmp_path.name}: {e}")
-    # Only a different file is known to be a new scan. The same file with other content may be what
-    # made this run fail, so it is moved, and visible in failed_dir.
     current = read_file_state(scan.path)
-    if current is not None and current.inode != scan.state.inode:
+    if current is not None and not is_same_scan(current, scan.state):
         _leave_new_scan(scan)
         return
     safe_move(scan.path, failed_dir)
