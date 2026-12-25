@@ -13,12 +13,15 @@ import click
 from duplexer.healthcheck import HEARTBEAT_FILE
 from duplexer.interleave import DuplexError, InvalidPageCountError, interleave_duplex
 from duplexer.io_utils import (
+    FileState,
     cleanup_ready_file,
     create_temp_file,
     ensure_dir,
     get_output_path,
     move_to_free_path,
+    read_file_state,
     read_publish_record,
+    ready_path,
     remove_publish_record,
     safe_move,
     write_publish_record,
@@ -45,6 +48,19 @@ def str_to_bool(value: str) -> bool:
     return value.lower() in ("true", "1", "yes", "on")
 
 
+@dataclass(frozen=True)
+class _Scan:
+    """An input, with its state and that of its ready file from before it was read.
+
+    Another scan can take the name while this one is processed. It needs a run of its own, so it
+    must not be moved away in place of this one.
+    """
+
+    path: Path
+    state: FileState
+    ready_state: FileState | None
+
+
 def _publish(tmp_path: Path, output_path: Path) -> Path:
     """Move a finished output into place and return where it landed."""
     # A rescan that reuses a filename must not replace an earlier output the consumer hasn't
@@ -52,8 +68,24 @@ def _publish(tmp_path: Path, output_path: Path) -> Path:
     return move_to_free_path(tmp_path, output_path)
 
 
-def _archive_original(file_path: Path, archive_dir: Path) -> None:
-    if safe_move(file_path, archive_dir):
+def _leave_new_scan(scan: _Scan) -> None:
+    """Keep the scan that took the name of `scan` in place, for the watcher to process."""
+    logger.warning(
+        f"{scan.path.name} was replaced or changed while it was being processed; "
+        "the new file stays in place and is processed on its own"
+    )
+    # A ready file from before says nothing about the new scan, which may still be incomplete.
+    if read_file_state(ready_path(scan.path)) == scan.ready_state:
+        cleanup_ready_file(scan.path)
+
+
+def _archive_original(scan: _Scan, archive_dir: Path) -> None:
+    file_path = scan.path
+    current = read_file_state(file_path)
+    if current is not None and current != scan.state:
+        _leave_new_scan(scan)
+        remove_publish_record(file_path, archive_dir)
+    elif safe_move(file_path, archive_dir):
         cleanup_ready_file(file_path)
         remove_publish_record(file_path, archive_dir)
     else:
@@ -64,9 +96,10 @@ def _archive_original(file_path: Path, archive_dir: Path) -> None:
 
 
 def _finish_interrupted_run(
-    file_path: Path, tmp_output: Path, output_path: Path, archive_dir: Path
+    scan: _Scan, tmp_output: Path, output_path: Path, archive_dir: Path
 ) -> None:
     """Complete a run that stopped after its publish record was written."""
+    file_path = scan.path
     if tmp_output.exists():
         try:
             published = _publish(tmp_output, output_path)
@@ -81,10 +114,10 @@ def _finish_interrupted_run(
             f"{file_path.name} was published before an interruption; archiving it without a "
             f"new output (its temporary output {tmp_output.name} is gone)"
         )
-    _archive_original(file_path, archive_dir)
+    _archive_original(scan, archive_dir)
 
 
-def _quarantine(file_path: Path, failed_dir: Path, tmp_path: Path | None) -> None:
+def _quarantine(scan: _Scan, failed_dir: Path, tmp_path: Path | None) -> None:
     """Move a failed input to `failed_dir`, leaving no temporary output or ready file behind."""
     if tmp_path is not None:
         # Best effort: an input left in /ingest would be retried, and fail, on every scan.
@@ -92,8 +125,14 @@ def _quarantine(file_path: Path, failed_dir: Path, tmp_path: Path | None) -> Non
             tmp_path.unlink(missing_ok=True)
         except OSError as e:
             logger.warning(f"Failed to remove temporary output {tmp_path.name}: {e}")
-    safe_move(file_path, failed_dir)
-    cleanup_ready_file(file_path)
+    # Only a different file is known to be a new scan. The same file with other content may be what
+    # made this run fail, so it is moved, and visible in failed_dir.
+    current = read_file_state(scan.path)
+    if current is not None and current.inode != scan.state.inode:
+        _leave_new_scan(scan)
+        return
+    safe_move(scan.path, failed_dir)
+    cleanup_ready_file(scan.path)
 
 
 def process_pdf_file(
@@ -108,14 +147,20 @@ def process_pdf_file(
     """
     Errors are logged. A new run that fails moves the input to `failed_dir`. A run whose output was
     already recorded stays in place if it can't be finished, and is retried without being
-    published twice.
+    published twice. A scan that takes the input's name meanwhile is left in place.
     """
     logger.info(f"Processing: {file_path.name}")
 
-    recorded_tmp = read_publish_record(file_path, archive_dir)
+    state = read_file_state(file_path)
+    if state is None:
+        logger.error(f"Failed to process {file_path.name}: it is gone or can't be read")
+        return
+    scan = _Scan(file_path, state, read_file_state(ready_path(file_path)))
+
+    recorded_tmp = read_publish_record(file_path, state, archive_dir)
     if recorded_tmp is not None:
         _finish_interrupted_run(
-            file_path,
+            scan,
             output_dir / recorded_tmp,
             get_output_path(file_path, output_dir, output_suffix),
             archive_dir,
@@ -138,7 +183,7 @@ def process_pdf_file(
             insert_blank_lastback=insert_blank_lastback,
         )
 
-        write_publish_record(file_path, archive_dir, tmp_path)
+        write_publish_record(file_path, state, archive_dir, tmp_path)
         try:
             published = _publish(tmp_path, output_path)
             logger.info(f"Successfully created: {published.name}")
@@ -147,14 +192,14 @@ def process_pdf_file(
             remove_publish_record(file_path, archive_dir)
             raise DuplexError(f"Failed to write output file: {e}") from e
 
-        _archive_original(file_path, archive_dir)
+        _archive_original(scan, archive_dir)
 
     except DuplexError as e:
         logger.error(f"Failed to process {file_path.name}: {e}")
-        _quarantine(file_path, failed_dir, tmp_path)
+        _quarantine(scan, failed_dir, tmp_path)
     except Exception as e:
         logger.exception(f"Unexpected error processing {file_path.name}: {e}")
-        _quarantine(file_path, failed_dir, tmp_path)
+        _quarantine(scan, failed_dir, tmp_path)
 
 
 @click.group()

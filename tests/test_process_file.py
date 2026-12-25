@@ -764,3 +764,110 @@ def test_record_left_by_an_earlier_scan_does_not_skip_a_new_one(temp_dirs, monke
     assert not input_pdf.exists()
     assert _pdfs(temp_dirs["completed"]) == ["scan.duplex.pdf"]
     assert _page_count(temp_dirs["completed"] / "scan.duplex.pdf") == 4
+
+
+def _while_interleaving(monkeypatch, action) -> None:
+    """Run `action` once, right after the pages of the first scan have been interleaved."""
+    real_interleave = duplexer.cli.interleave_duplex
+    actions = [action]
+
+    def interleave(*args, **kwargs):
+        try:
+            real_interleave(*args, **kwargs)
+        finally:
+            if actions:
+                actions.pop()()
+
+    monkeypatch.setattr(duplexer.cli, "interleave_duplex", interleave)
+
+
+def _replace_scan(input_pdf: Path, pages: list[str]) -> None:
+    """Rename a new scan over `input_pdf`, as an upload client does."""
+    upload = input_pdf.with_name("upload.part")
+    create_test_pdf(upload, pages)
+    upload.replace(input_pdf)
+
+
+def _overwrite_scan(input_pdf: Path, pages: list[str]) -> None:
+    """Write a new scan into the same file."""
+    source = input_pdf.with_name("upload.part")
+    create_test_pdf(source, pages)
+    input_pdf.write_bytes(source.read_bytes())
+    source.unlink()
+
+
+@pytest.mark.parametrize("arrive", [_replace_scan, _overwrite_scan])
+def test_scan_that_takes_the_name_meanwhile_is_not_archived_unprocessed(
+    temp_dirs, monkeypatch, caplog, arrive
+):
+    """Both scans are published, and only the one still there to archive is archived."""
+    input_pdf = temp_dirs["ingest"] / "scan.pdf"
+    create_test_pdf(input_pdf, ["F1", "B1"])
+    _while_interleaving(monkeypatch, lambda: arrive(input_pdf, ["F1", "F2", "B2", "B1"]))
+
+    _process(input_pdf, temp_dirs)
+
+    assert _page_count(input_pdf) == 4
+    assert _pdfs(temp_dirs["archive"]) == []
+    assert "scan.pdf was replaced" in caplog.text
+
+    _process(input_pdf, temp_dirs)
+
+    assert not input_pdf.exists()
+    assert _page_count(temp_dirs["completed"] / "scan.duplex.pdf") == 2
+    assert _page_count(temp_dirs["completed"] / "scan.duplex_1.pdf") == 4
+    assert _pdfs(temp_dirs["archive"]) == ["scan.pdf"]
+
+
+def test_scan_that_replaces_a_failing_one_is_not_quarantined(temp_dirs, monkeypatch):
+    """The rescan of a scan with a missing page doesn't fail along with it."""
+    input_pdf = temp_dirs["ingest"] / "scan.pdf"
+    create_test_pdf(input_pdf, ["F1", "F2", "B2"])
+    _while_interleaving(monkeypatch, lambda: _replace_scan(input_pdf, ["F1", "F2", "B2", "B1"]))
+
+    _process(input_pdf, temp_dirs)
+
+    assert _page_count(input_pdf) == 4
+    assert _pdfs(temp_dirs["failed"]) == []
+    assert list(temp_dirs["completed"].iterdir()) == []
+
+
+def test_scan_that_arrives_before_a_kill_is_processed_after_the_restart(temp_dirs, monkeypatch):
+    """The publish record is about the scan that was processed, not the one that took its name."""
+    input_pdf = temp_dirs["ingest"] / "scan.pdf"
+    create_test_pdf(input_pdf, ["F1", "B1"])
+    _while_interleaving(monkeypatch, lambda: _replace_scan(input_pdf, ["F1", "F2", "B2", "B1"]))
+
+    def killed_before_archiving(*args):
+        raise _Killed
+
+    with monkeypatch.context() as patch:
+        patch.setattr(duplexer.cli, "_archive_original", killed_before_archiving)
+        with pytest.raises(_Killed):
+            _process(input_pdf, temp_dirs)
+
+    _process(input_pdf, temp_dirs)
+
+    assert _page_count(temp_dirs["completed"] / "scan.duplex_1.pdf") == 4
+
+
+@pytest.mark.parametrize("signalled", [True, False])
+def test_ready_file_is_kept_only_if_it_is_about_the_new_scan(temp_dirs, monkeypatch, signalled):
+    """The first scan's ready file would release a new scan that is still being uploaded."""
+    input_pdf = temp_dirs["ingest"] / "scan.pdf"
+    ready_file = temp_dirs["ingest"] / "scan.pdf.ready"
+    create_test_pdf(input_pdf, ["F1", "B1"])
+    ready_file.touch()
+    os.utime(ready_file, (1, 1))
+
+    def upload():
+        _replace_scan(input_pdf, ["F1", "F2", "B2", "B1"])
+        if signalled:
+            ready_file.touch()
+
+    _while_interleaving(monkeypatch, upload)
+
+    _process(input_pdf, temp_dirs)
+
+    assert input_pdf.exists()
+    assert ready_file.exists() == signalled
