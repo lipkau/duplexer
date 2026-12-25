@@ -113,6 +113,9 @@ jobs:
           out=$(docker run --rm duplexer:version --version)
           [[ $out == *"version 9.8.7" ]] || { echo "::error::expected version 9.8.7, got: $out"; exit 1; }
 
+      - name: Smoke test
+        run: tests/smoke.sh duplexer:version
+
   image:
     name: Image
     if: github.ref_type != 'tag'
