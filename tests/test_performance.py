@@ -1,10 +1,13 @@
 """Performance tests for large PDF handling."""
 
+import os
 import time
+import tracemalloc
 from pathlib import Path
 
 import pytest
 from pypdf import PdfReader, PdfWriter
+from pypdf.generic import NameObject, StreamObject
 
 from duplexer.interleave import interleave_duplex
 
@@ -137,59 +140,26 @@ def test_large_pdf_1000_pages(tmp_path):
     )
 
 
-@pytest.mark.slow
-def test_memory_efficiency_large_pdf(tmp_path):
-    """
-    Test that large PDF processing doesn't load entire file into memory.
+def test_scan_data_is_held_in_memory_once(tmp_path):
+    """Two copies of a large scan could exhaust the memory of a small server."""
+    writer = PdfWriter()
+    for _ in range(20):
+        page = writer.add_blank_page(width=612, height=792)
+        contents = StreamObject()
+        contents.set_data(os.urandom(200_000))
+        page[NameObject("/Contents")] = writer._add_object(contents)
+    input_pdf = tmp_path / "scan.pdf"
+    writer.write(input_pdf)
+    del writer, page, contents
 
-    This test verifies the implementation streams pages rather than
-    loading the entire PDF into memory at once.
-    """
-    import os
+    tracemalloc.start()
+    try:
+        interleave_duplex(input_pdf, tmp_path / "output.pdf")
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
 
-    import psutil
-
-    # Get current process
-    process = psutil.Process(os.getpid())
-
-    # Record initial memory usage
-    initial_memory_mb = process.memory_info().rss / (1024 * 1024)
-
-    # Create 500-page PDF
-    input_pdf = tmp_path / "large_500.pdf"
-    create_large_pdf(input_pdf, 500)
-
-    file_size_mb = get_file_size_mb(input_pdf)
-
-    # Process the PDF
-    output_pdf = tmp_path / "output.pdf"
-    interleave_duplex(
-        input_pdf,
-        output_pdf,
-        reverse_backs=True,
-        insert_blank_lastback=False,
-    )
-
-    # Record peak memory usage
-    peak_memory_mb = process.memory_info().rss / (1024 * 1024)
-    memory_increase_mb = peak_memory_mb - initial_memory_mb
-
-    # Memory increase should be reasonable (not loading entire file)
-    # For blank pages, PDFs are very small, so we check for reasonable overhead
-    # Allow up to 50MB increase (much larger than file but reasonable for processing)
-    max_allowed_mb = max(50.0, file_size_mb * 10)
-
-    print(
-        f"\nMemory usage: initial={initial_memory_mb:.2f}MB, "
-        f"peak={peak_memory_mb:.2f}MB, "
-        f"increase={memory_increase_mb:.2f}MB, "
-        f"file_size={file_size_mb:.2f}MB, "
-        f"max_allowed={max_allowed_mb:.2f}MB"
-    )
-
-    assert memory_increase_mb < max_allowed_mb, (
-        f"Memory increase {memory_increase_mb:.2f}MB exceeds {max_allowed_mb:.2f}MB"
-    )
+    assert peak < 1.5 * input_pdf.stat().st_size
 
 
 @pytest.mark.slow
