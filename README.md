@@ -105,6 +105,11 @@ Duplexer uses hardcoded paths inside the container. Mount your directories via D
 | `INSERT_BLANK_LASTBACK`  | `false`   | Insert blank page for odd counts; `false` moves to failed          |
 | `OUTPUT_SUFFIX`          | `.duplex` | Suffix for output filenames (e.g., `scan.pdf` → `scan.duplex.pdf`) |
 
+An empty value means the default, except for `OUTPUT_SUFFIX`, where it means no suffix.
+Duplexer stops with an error at startup if a value isn't valid, so check the log if the container keeps restarting.
+In a Compose list, write `- REVERSE_BACKS=true`: in `- REVERSE_BACKS="true"` the quotes are part of the value.
+`SCAN_GLOB` matches the names of files directly in `/ingest`, so it can't contain a folder.
+
 ### Example with Custom Settings
 
 ```bash
