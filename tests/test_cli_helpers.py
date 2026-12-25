@@ -1,5 +1,6 @@
 """Tests for CLI helper functions."""
 
+import logging
 import os
 from unittest.mock import patch
 
@@ -11,34 +12,9 @@ from duplexer.cli import (
     create_process_callback,
     load_watch_config,
     log_watch_config,
+    setup_logging,
     setup_watch_directories,
-    str_to_bool,
 )
-
-
-class TestStrToBool:
-    """Tests for str_to_bool helper."""
-
-    def test_true_values(self):
-        """Test various string representations of true."""
-        assert str_to_bool("true") is True
-        assert str_to_bool("True") is True
-        assert str_to_bool("TRUE") is True
-        assert str_to_bool("1") is True
-        assert str_to_bool("yes") is True
-        assert str_to_bool("YES") is True
-        assert str_to_bool("on") is True
-        assert str_to_bool("ON") is True
-
-    def test_false_values(self):
-        """Test various string representations of false."""
-        assert str_to_bool("false") is False
-        assert str_to_bool("False") is False
-        assert str_to_bool("FALSE") is False
-        assert str_to_bool("0") is False
-        assert str_to_bool("no") is False
-        assert str_to_bool("off") is False
-        assert str_to_bool("anything") is False
 
 
 class TestLoadWatchConfig:
@@ -95,6 +71,46 @@ class TestLoadWatchConfig:
         with pytest.raises(click.BadParameter):
             load_watch_config(None, float(value), None)
 
+    @pytest.mark.parametrize(
+        ("value", "expected"),
+        [("false", False), ("False", False), ("0", False), ("no", False), ("off", False)]
+        + [("true", True), ("TRUE", True), ("1", True), ("yes", True), ("on", True)]
+        + [(" true ", True), ("", True)],  # an empty value means the default
+    )
+    def test_reads_booleans(self, value, expected):
+        with patch.dict(os.environ, {"REVERSE_BACKS": value}):
+            assert load_watch_config(None, None, None).reverse_backs is expected
+
+    @pytest.mark.parametrize(
+        ("name", "value"),
+        [
+            # A Compose list and `docker run --env-file` pass quotes on as part of the value.
+            ("REVERSE_BACKS", '"true"'),
+            ("REVERSE_BACKS", "ture"),
+            ("INSERT_BLANK_LASTBACK", "enabled"),
+            ("REQUIRE_READY_FILE", "'true'"),
+            ("FILE_STABILITY_SECONDS", "5s"),
+            ("SCAN_GLOB", '"*.pdf"'),
+        ],
+    )
+    def test_rejects_an_invalid_value(self, name, value):
+        """Taking it for false, or for a pattern, would mangle or ignore every scan."""
+        with patch.dict(os.environ, {name: value}), pytest.raises(click.BadParameter) as error:
+            load_watch_config(None, None, None)
+
+        assert name in error.value.format_message()
+
+    @pytest.mark.parametrize("pattern", ["**/*.pdf", "**", "archive/*.pdf", "/ingest/*.pdf"])
+    def test_rejects_a_pattern_for_other_folders(self, pattern):
+        """It could match the archive, whose scans would be processed again on every start."""
+        with pytest.raises(click.BadParameter):
+            load_watch_config(pattern, None, None)
+
+    def test_empty_output_suffix_is_kept(self):
+        """Unlike the other settings, an empty suffix has a meaning: the input's name."""
+        with patch.dict(os.environ, {"OUTPUT_SUFFIX": ""}):
+            assert load_watch_config(None, None, None).output_suffix == ""
+
     def test_env_var_config(self):
         """Test loading config from environment variables."""
         with patch.dict(
@@ -118,13 +134,34 @@ class TestLoadWatchConfig:
             assert config.output_suffix == ".processed"
 
 
+class TestSetupLogging:
+    """Tests for setup_logging helper."""
+
+    def test_rejects_an_unknown_level(self):
+        with (
+            patch.dict(os.environ, {"LOG_LEVEL": "verbose"}),
+            pytest.raises(click.BadParameter, match="verbose"),
+        ):
+            setup_logging()
+
+    @pytest.mark.parametrize(
+        ("value", "expected"), [("warning", "WARNING"), ("WARN", "WARN"), ("", "INFO")]
+    )
+    def test_accepts_any_case_and_empty(self, value, expected):
+        with (
+            patch.dict(os.environ, {"LOG_LEVEL": value}),
+            patch("duplexer.cli.logging.basicConfig") as configure,
+        ):
+            setup_logging()
+
+        assert configure.call_args.kwargs["level"] == getattr(logging, expected)
+
+
 class TestLogWatchConfig:
     """Tests for log_watch_config helper."""
 
     def test_logs_configuration(self, caplog, tmp_path):
         """Test that configuration is logged correctly."""
-        import logging
-
         caplog.set_level(logging.INFO)
 
         config = WatchConfig(

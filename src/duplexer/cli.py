@@ -1,12 +1,14 @@
 """Command-line interface for duplexer."""
 
+from __future__ import annotations
+
 import logging
 import math
 import os
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePath
 
 import click
 
@@ -32,21 +34,37 @@ from duplexer.watcher import FileWatcher
 logger = logging.getLogger(__name__)
 
 
+def read_setting[T](name: str, default: T, param_type: click.ParamType[T]) -> T:
+    """
+    Return the environment variable `name`, or `default` if it is unset or empty.
+
+    Raises:
+        click.BadParameter: If the value isn't valid. Guessing what it means could put the pages
+            of every scan in the wrong order.
+    """
+    value = os.getenv(name, "").strip()
+    if not value:
+        return default
+    try:
+        return param_type.convert(value, None, None)
+    except click.BadParameter as e:
+        e.param_hint = name
+        raise
+
+
 def setup_logging(verbose: bool = False) -> None:
     """Configure logging at the `LOG_LEVEL` level, or at DEBUG if `verbose`."""
-    log_level = os.getenv("LOG_LEVEL", "INFO").upper()
     if verbose:
         log_level = "DEBUG"
+    else:
+        levels = click.Choice(list(logging.getLevelNamesMapping()), case_sensitive=False)
+        log_level = read_setting("LOG_LEVEL", "INFO", levels)
 
     logging.basicConfig(
         level=getattr(logging, log_level),
         format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
         datefmt="%Y-%m-%d %H:%M:%S",
     )
-
-
-def str_to_bool(value: str) -> bool:
-    return value.lower() in ("true", "1", "yes", "on")
 
 
 @dataclass(frozen=True)
@@ -277,9 +295,17 @@ def load_watch_config(
 ) -> WatchConfig:
     """Load the watch configuration from the environment; a CLI value that isn't None wins."""
     if pattern is None:
-        pattern = os.getenv("SCAN_GLOB", "*.pdf")
+        pattern = read_setting("SCAN_GLOB", "*.pdf", click.STRING)
+    # Only /ingest itself is watched, and a pattern that reaches its subfolders would process the
+    # archived scans again on every start. A quoted pattern matches nothing.
+    parts = PurePath(pattern).parts
+    if len(parts) != 1 or parts[0] == "**" or pattern.strip("'\"") != pattern:
+        raise click.BadParameter(
+            f"must match file names, without a folder or quotes around it, not {pattern!r}",
+            param_hint="SCAN_GLOB or --pattern",
+        )
     if stability_seconds is None:
-        stability_seconds = float(os.getenv("FILE_STABILITY_SECONDS", "5.0"))
+        stability_seconds = read_setting("FILE_STABILITY_SECONDS", 5.0, click.FLOAT)
     if not math.isfinite(stability_seconds):
         # The watcher waits this long and compares against it: NaN would skip the wait and
         # infinity would never end it.
@@ -288,14 +314,14 @@ def load_watch_config(
             param_hint="FILE_STABILITY_SECONDS or --stability-seconds",
         )
     if require_ready_file is None:
-        require_ready_file = str_to_bool(os.getenv("REQUIRE_READY_FILE", "false"))
+        require_ready_file = read_setting("REQUIRE_READY_FILE", False, click.BOOL)
 
     return WatchConfig(
         scan_pattern=pattern,
         stability_seconds=stability_seconds,
         require_ready_file=require_ready_file,
-        reverse_backs=str_to_bool(os.getenv("REVERSE_BACKS", "true")),
-        insert_blank_lastback=str_to_bool(os.getenv("INSERT_BLANK_LASTBACK", "false")),
+        reverse_backs=read_setting("REVERSE_BACKS", True, click.BOOL),
+        insert_blank_lastback=read_setting("INSERT_BLANK_LASTBACK", False, click.BOOL),
         output_suffix=os.getenv("OUTPUT_SUFFIX", ".duplex"),
     )
 
