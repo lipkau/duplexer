@@ -156,7 +156,7 @@ class ProcessingHandler(FileSystemEventHandler):
         if file_path.name.endswith(".ready"):
             # A sidecar file signals that its PDF is complete: check the PDF.
             file_path = file_path.with_name(file_path.name.removesuffix(".ready"))
-        if not file_path.match(self.pattern):
+        if not file_path.match(self.pattern, case_sensitive=False):
             return
         if file_path in self.processed_files:
             return
@@ -313,10 +313,13 @@ class FileWatcher:
         self.stop()
 
     def _matching_files(self) -> list[Path]:
-        """Return the regular files in the input directory that match the pattern, by name."""
+        """Return the regular files in the input directory that match the pattern, by name.
+
+        Case is ignored: many scanners name their files `.PDF`.
+        """
         files = [
             file_path
-            for file_path in sorted(self.input_dir.glob(self.pattern))
+            for file_path in sorted(self.input_dir.glob(self.pattern, case_sensitive=False))
             if file_path.is_file() and not file_path.name.endswith(".ready")
         ]
         logger.debug(f"Scanning {self.input_dir}, found {len(files)} matching files")
