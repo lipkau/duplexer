@@ -6,7 +6,7 @@ import os
 import secrets
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
@@ -21,12 +21,16 @@ def ensure_dir(path: Path) -> None:
 
 @dataclass(frozen=True)
 class FileState:
-    """A file's inode, size and modification time, and when they were read (`time.monotonic()`)."""
+    """
+    A file's inode, size and modification time, and when they were read (`time.monotonic()`).
+
+    Two states are equal if they show the same unchanged file, whenever they were read.
+    """
 
     inode: int
     size: int
     mtime_ns: int
-    read_at: float
+    read_at: float = field(compare=False)
 
 
 def read_file_state(file_path: Path) -> FileState | None:
@@ -61,11 +65,7 @@ def is_file_stable(file_path: Path, stability_seconds: float, earlier: FileState
             f"{file_path.name} is not stable yet (watched {waited:.1f}s < {stability_seconds}s)"
         )
         return False
-    if (current.inode, current.size, current.mtime_ns) != (
-        earlier.inode,
-        earlier.size,
-        earlier.mtime_ns,
-    ):
+    if current != earlier:
         logger.debug(f"{file_path.name} is not stable yet (changed in the last {waited:.1f}s)")
         return False
 
@@ -73,12 +73,17 @@ def is_file_stable(file_path: Path, stability_seconds: float, earlier: FileState
     return True
 
 
+def ready_path(file_path: Path) -> Path:
+    """Return the path of the sidecar `<file_path>.ready`."""
+    return Path(str(file_path) + ".ready")
+
+
 def has_ready_file(file_path: Path) -> bool:
     """Return True if the sidecar `<file_path>.ready` exists."""
-    ready_path = Path(str(file_path) + ".ready")
-    exists = ready_path.exists()
+    ready_file = ready_path(file_path)
+    exists = ready_file.exists()
     if exists:
-        logger.debug(f"Found ready file: {ready_path.name}")
+        logger.debug(f"Found ready file: {ready_file.name}")
     return exists
 
 
@@ -157,32 +162,44 @@ def _publish_record_path(input_path: Path, archive_dir: Path) -> Path:
     return archive_dir / PUBLISH_RECORD_DIR / f"{input_path.name}.json"
 
 
-def _fingerprint(input_path: Path) -> dict[str, int]:
-    # Size and modification time tell a scan apart from a later one that reuses its name.
-    stat = input_path.stat()
-    return {"size": stat.st_size, "mtime_ns": stat.st_mtime_ns}
+def _fingerprint(state: FileState) -> dict[str, int]:
+    # Size and modification time tell a scan apart from a later one that reuses its name. The inode
+    # doesn't: a new file can get the inode of a deleted one, sending the same scan again changes
+    # it, and some network filesystems change it on their own.
+    return {"size": state.size, "mtime_ns": state.mtime_ns}
 
 
-def write_publish_record(input_path: Path, archive_dir: Path, tmp_output: Path) -> None:
-    """Record that `tmp_output`, the finished output of `input_path`, is being published."""
+def is_same_scan(state: FileState, earlier: FileState) -> bool:
+    """Return True if both states show the same scan, even if it was sent again meanwhile."""
+    return _fingerprint(state) == _fingerprint(earlier)
+
+
+def write_publish_record(
+    input_path: Path, state: FileState, archive_dir: Path, tmp_output: Path
+) -> None:
+    """
+    Record that `tmp_output`, the finished output of `input_path`, is being published.
+
+    `state` is the input's from before it was read, since another scan may have its name by now.
+    """
     record_path = _publish_record_path(input_path, archive_dir)
     ensure_dir(record_path.parent)
-    record = {**_fingerprint(input_path), "tmp_output": tmp_output.name}
+    record = {**_fingerprint(state), "tmp_output": tmp_output.name}
     partial = record_path.with_name(record_path.name + ".tmp")
     partial.write_text(json.dumps(record))
     partial.replace(record_path)
 
 
-def read_publish_record(input_path: Path, archive_dir: Path) -> str | None:
+def read_publish_record(input_path: Path, state: FileState, archive_dir: Path) -> str | None:
     """
-    Return the temporary output name recorded for this exact input, or None.
+    Return the temporary output name recorded for `input_path` in this `state`, or None.
 
     A record left by an earlier scan with the same name doesn't match and is ignored.
     """
     record_path = _publish_record_path(input_path, archive_dir)
     try:
         record = json.loads(record_path.read_text())
-        if {k: record[k] for k in ("size", "mtime_ns")} != _fingerprint(input_path):
+        if {k: record[k] for k in ("size", "mtime_ns")} != _fingerprint(state):
             return None
         tmp_name = str(record["tmp_output"])
         # The record sits on a share; never let it point outside the output directory.
@@ -237,10 +254,10 @@ def get_output_path(input_path: Path, output_dir: Path, output_suffix: str) -> P
 
 def cleanup_ready_file(file_path: Path) -> None:
     """Remove the `.ready` sidecar of `file_path`, if any. A failure to remove it is logged."""
-    ready_path = Path(str(file_path) + ".ready")
-    if ready_path.exists():
+    ready_file = ready_path(file_path)
+    if ready_file.exists():
         try:
-            ready_path.unlink()
-            logger.debug(f"Removed ready file: {ready_path.name}")
+            ready_file.unlink()
+            logger.debug(f"Removed ready file: {ready_file.name}")
         except Exception as e:
-            logger.warning(f"Failed to remove ready file {ready_path}: {e}")
+            logger.warning(f"Failed to remove ready file {ready_file}: {e}")

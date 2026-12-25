@@ -24,6 +24,7 @@ These protect users' scans, so keep them when changing `interleave.py`, `io_util
 - Never reprocess a completed file: a restart in the middle of a run must not create duplicates. The publish record in
   `/ingest/archive/.publishing` lets the next attempt finish an interrupted run instead.
 - A reused filename is a new scan. Never skip it, and never overwrite an output still in `/completed`.
+  It can also arrive while the earlier scan is processed: before you move an input, check that its size and modification time are unchanged.
 - Keep page sizes, rotations and metadata (title, author, creator).
 - Hold a scan's data in memory only once: open the input and pass pypdf the file, not its path.
 - Watching is event-driven (watchdog plus timers).
