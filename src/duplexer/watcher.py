@@ -81,8 +81,8 @@ class ProcessingHandler(FileSystemEventHandler):
         # Pending files: {path: timer}
         self.pending_files: dict[Path, threading.Timer] = {}
         self.pending_lock = threading.Lock()
-        # Callbacks that are running, so shutdown can wait for them. Guarded by pending_lock.
-        self._processing = 0
+        # The files being processed, so shutdown can wait for them. Guarded by pending_lock.
+        self._processing: set[Path] = set()
         self._idle = threading.Condition(self.pending_lock)
         self._stopping = False
 
@@ -127,8 +127,7 @@ class ProcessingHandler(FileSystemEventHandler):
         source = Path(str(event.src_path))  # Ensure string conversion from bytes
         file_path = Path(str(event.dest_path))
         logger.debug(f"File moved event: {source} -> {file_path}")
-        with self.pending_lock:
-            self.processed_files.discard(source)
+        self._forget(source)
         if file_path.parent != source.parent:
             # macOS FSEvents also reports a move into a subfolder, such as the archive of a
             # processed scan. Queuing it would process the scan a second time.
@@ -145,8 +144,17 @@ class ProcessingHandler(FileSystemEventHandler):
 
         file_path = Path(str(event.src_path))  # Ensure string conversion from bytes
         logger.debug(f"File deleted event: {file_path}")
+        self._forget(file_path)
+
+    def _forget(self, file_path: Path) -> None:
+        """Free the name of a file that has left, unless it is still being processed.
+
+        A new scan with that name would then be processed alongside the earlier one, and again once
+        that one is done. The end of the run frees the name and checks for a new scan instead.
+        """
         with self.pending_lock:
-            self.processed_files.discard(file_path)
+            if file_path not in self._processing:
+                self.processed_files.discard(file_path)
 
     def _mark_pending(self, file_path: Path) -> None:
         """Schedule a readiness check of the file, replacing one already scheduled.
@@ -216,7 +224,7 @@ class ProcessingHandler(FileSystemEventHandler):
                 return
             if ready:
                 self.processed_files.add(file_path)
-                self._processing += 1
+                self._processing.add(file_path)
 
         if not ready:
             # In ready-file mode, the .ready file's own event triggers the next check. Otherwise
@@ -238,7 +246,7 @@ class ProcessingHandler(FileSystemEventHandler):
         finally:
             with self.pending_lock:
                 replaced = _forget_if_left(file_path, identity_before, self.processed_files)
-                self._processing -= 1
+                self._processing.remove(file_path)
                 self._idle.notify_all()
         if replaced:
             # Events for this path were ignored during processing, so check the new file now.
@@ -271,8 +279,8 @@ class ProcessingHandler(FileSystemEventHandler):
                 timer.cancel()
             self.pending_files.clear()
             if self._processing:
-                logger.info(f"Waiting for {self._processing} file(s) being processed")
-            self._idle.wait_for(lambda: self._processing == 0)
+                logger.info(f"Waiting for {len(self._processing)} file(s) being processed")
+            self._idle.wait_for(lambda: not self._processing)
 
 
 class FileWatcher:
