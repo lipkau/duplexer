@@ -3,7 +3,17 @@
 from pathlib import Path
 
 import pytest
-from pypdf import PdfReader
+from pypdf import PdfReader, PdfWriter
+from pypdf.generic import (
+    ArrayObject,
+    DictionaryObject,
+    IndirectObject,
+    NameObject,
+    NullObject,
+    NumberObject,
+    PdfObject,
+    StreamObject,
+)
 
 from duplexer.interleave import (
     DuplexError,
@@ -102,6 +112,107 @@ def test_interleave_broken_page_tree(broken_page_tree_pdf, tmp_path):
     """pypdf reads the page tree lazily; a damaged one is still a DuplexError."""
     with pytest.raises(DuplexError, match="Failed to read PDF"):
         interleave_duplex(broken_page_tree_pdf, tmp_path / "output.pdf")
+
+
+def drawing(xobject: PdfObject) -> DictionaryObject:
+    """Return the resources of a page or form that draws `xobject`."""
+    xobjects = DictionaryObject({NameObject("/Im0"): xobject})
+    return DictionaryObject({NameObject("/XObject"): xobjects})
+
+
+def scan_with_images() -> tuple[PdfWriter, list[dict[str, IndirectObject]]]:
+    """Return a scan of 4 pages, each drawing an image inside a form, and each page's objects."""
+    writer = PdfWriter()
+    objects = []
+    for _ in range(4):
+        page = writer.add_blank_page(width=612, height=792)
+        assert page.indirect_reference is not None
+        contents = writer._add_object(StreamObject())
+        image = writer._add_object(StreamObject())
+        form = StreamObject()
+        form[NameObject("/Resources")] = drawing(image)
+        form_reference = writer._add_object(form)
+        page[NameObject("/Contents")] = ArrayObject([contents])
+        page[NameObject("/Resources")] = drawing(form_reference)
+        objects.append(
+            {
+                "page": page.indirect_reference,
+                "contents": contents,
+                "form": form_reference,
+                "image": image,
+            }
+        )
+    return writer, objects
+
+
+def write_without(writer: PdfWriter, lost: IndirectObject, path: Path) -> None:
+    """Write the PDF, then overwrite the header of the object `lost`, as damage to the file does."""
+    writer.write(path)
+    header = f"\n{lost.idnum} 0 obj".encode()
+    data = path.read_bytes()
+    assert data.count(header) == 1
+    path.write_bytes(data.replace(header, b"\n" + b"\0" * (len(header) - 1)))
+
+
+def test_interleave_accepts_an_intact_scan_with_images(tmp_path):
+    """The check for damage finds nothing in the PDF that the tests below damage."""
+    writer, _ = scan_with_images()
+    writer.write(tmp_path / "scan.pdf")
+
+    interleave_duplex(tmp_path / "scan.pdf", tmp_path / "output.pdf")
+
+    assert len(PdfReader(tmp_path / "output.pdf").pages) == 4
+
+
+@pytest.mark.parametrize("indirect_count", [False, True])
+def test_interleave_rejects_a_scan_with_a_lost_page(tmp_path, indirect_count):
+    """Leaving the page out would pair the other fronts and backs wrongly."""
+    writer, objects = scan_with_images()
+    if indirect_count:
+        page_tree = writer.root_object["/Pages"]
+        assert isinstance(page_tree, DictionaryObject)
+        page_tree[NameObject("/Count")] = writer._add_object(NumberObject(4))
+    write_without(writer, objects[2]["page"], tmp_path / "scan.pdf")
+
+    with pytest.raises(DuplexError, match="only 3 of its 4 pages can be read"):
+        interleave_duplex(tmp_path / "scan.pdf", tmp_path / "output.pdf")
+
+    assert not (tmp_path / "output.pdf").exists()
+
+
+@pytest.mark.parametrize("part", ["contents", "form", "image"])
+def test_interleave_rejects_a_scan_with_lost_page_content(tmp_path, part):
+    """The page would come out blank, though the scan had something on it."""
+    writer, objects = scan_with_images()
+    lost = objects[2][part]
+    write_without(writer, lost, tmp_path / "scan.pdf")
+
+    with pytest.raises(
+        DuplexError, match=rf"page 3 is incomplete \(object {lost.idnum} is missing"
+    ):
+        interleave_duplex(tmp_path / "scan.pdf", tmp_path / "output.pdf")
+
+    assert not (tmp_path / "output.pdf").exists()
+
+
+def test_interleave_accepts_harmless_oddities(tmp_path):
+    """Sloppy but complete PDFs are no damage: they must not end up in the failed folder."""
+    writer, objects = scan_with_images()
+    page_tree = writer.root_object["/Pages"]
+    assert isinstance(page_tree, DictionaryObject)
+    page_tree[NameObject("/Count")] = NumberObject(1)  # too low
+    first, second, third, _ = writer.pages
+    first[NameObject("/Contents")] = NullObject()  # an empty page
+    del second["/Resources"]
+    third[NameObject("/Annots")] = IndirectObject(999, 0, writer)  # not part of the scan itself
+    form = objects[2]["form"].get_object()
+    assert isinstance(form, StreamObject)
+    form[NameObject("/Resources")] = drawing(objects[2]["form"])  # draws itself
+    writer.write(tmp_path / "scan.pdf")
+
+    interleave_duplex(tmp_path / "scan.pdf", tmp_path / "output.pdf")
+
+    assert len(PdfReader(tmp_path / "output.pdf").pages) == 4
 
 
 def test_interleave_zero_pages(zero_page_pdf, tmp_path):
