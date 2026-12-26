@@ -10,7 +10,8 @@ from pathlib import Path
 from threading import Event, Lock, Thread
 
 import pytest
-from watchdog.events import FileMovedEvent
+from pypdf import PdfReader
+from watchdog.events import FileCreatedEvent, FileDeletedEvent, FileModifiedEvent, FileMovedEvent
 
 from conftest import (
     create_test_pdf,
@@ -18,6 +19,9 @@ from conftest import (
     wait_until,
     watching,
 )
+from duplexer.cli import create_process_callback
+from duplexer.interleave import interleave_duplex
+from duplexer.io_utils import read_file_state
 from duplexer.watcher import FileWatcher, ProcessingHandler, _is_watching
 
 
@@ -680,7 +684,6 @@ def test_handler_ignores_pdf_moved_into_a_subfolder(temp_dirs):
 
 def _archiving_callback(archive: Path, processed: list[int]):
     """Stand in for process_pdf_file: record the page count, then move the file out of /ingest."""
-    from pypdf import PdfReader
 
     def callback(path: Path):
         processed.append(len(PdfReader(path).pages))
@@ -763,10 +766,75 @@ def test_handler_checks_a_file_that_took_the_name_during_processing(temp_dirs, t
     assert wait_until(lambda: processed == [2, 4])
 
 
+@pytest.mark.parametrize("require_ready_file", [False, True])
+def test_a_scan_sent_again_meanwhile_waits_for_the_running_one(
+    temp_dirs, held_timers, monkeypatch, require_ready_file
+):
+    """Test that a scan deleted and sent again while it is processed gets one run, afterwards.
+
+    A second run alongside would publish it twice. In ready-file mode, it would also take the
+    earlier scan's ready file for its own and process an incomplete upload.
+    """
+    scan = temp_dirs["ingest"] / "scan.pdf"
+    ready_file = temp_dirs["ingest"] / "scan.pdf.ready"
+    source = temp_dirs["completed"].parent / "again.pdf"
+    create_test_pdf(source, ["F1", "F2", "B2", "B1"])
+    content = source.read_bytes()
+    started = Event()
+    finish = Event()
+
+    def interleave(input_path: Path, output_path: Path, **options) -> None:
+        interleave_duplex(input_path, output_path, **options)
+        started.set()
+        assert finish.wait(timeout=5)
+
+    monkeypatch.setattr("duplexer.cli.interleave_duplex", interleave)
+    callback = create_process_callback(
+        output_dir=temp_dirs["completed"],
+        archive_dir=temp_dirs["archive"],
+        failed_dir=temp_dirs["failed"],
+        output_suffix="",
+        reverse_backs=True,
+        insert_blank_lastback=False,
+    )
+    handler = ProcessingHandler("*.pdf", callback, require_ready_file, stability_seconds=0.05)
+
+    create_test_pdf(scan, ["F1", "B1"])
+    if require_ready_file:
+        ready_file.touch()
+    first_run = Thread(target=handler._check_file_ready, args=(scan, read_file_state(scan)))
+    time.sleep(0.06)  # the scan is stable
+    first_run.start()
+    assert started.wait(timeout=5)
+
+    scan.unlink()
+    handler.on_deleted(FileDeletedEvent(str(scan)))
+    scan.write_bytes(content[: len(content) // 2])
+    handler.on_created(FileCreatedEvent(str(scan)))
+    assert handler.pending_files == {}
+
+    finish.set()
+    first_run.join(timeout=5)
+    # The upload completes only now.
+    scan.write_bytes(content)
+    handler.on_modified(FileModifiedEvent(str(scan)))
+    if require_ready_file:
+        ready_file.touch()
+        handler.on_created(FileCreatedEvent(str(ready_file)))
+    held_timers.release()
+    assert wait_until(lambda: (temp_dirs["archive"] / "scan.pdf").exists())
+    handler.shutdown()
+
+    outputs = sorted(temp_dirs["completed"].glob("*.pdf"))
+    assert [(p.name, len(PdfReader(p).pages)) for p in outputs] == [
+        ("scan.pdf", 2),
+        ("scan_1.pdf", 4),
+    ]
+    assert list(temp_dirs["failed"].iterdir()) == []
+
+
 def test_handler_processes_a_reused_name_after_a_stuck_file_was_deleted(temp_dirs):
     """Test that a file that couldn't be moved stops blocking its name once someone deletes it."""
-    from watchdog.events import FileDeletedEvent
-
     scan = temp_dirs["ingest"] / "scan.pdf"
     processed: list[str] = []
     handler = ProcessingHandler(
