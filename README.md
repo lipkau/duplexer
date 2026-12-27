@@ -52,6 +52,10 @@ While it processes a scan, Duplexer needs about the size of the PDF in memory, o
 Two scans that arrive together are processed at the same time.
 A scan that changes while it is processed is not published, since its pages could be a mix of two scans.
 
+Next to each PDF in `/ingest/failed`, Duplexer writes a note such as `scan.pdf.txt` that says why it failed.
+To try again, move the PDF back to `/ingest`.
+You can delete the note, since Duplexer never reads it.
+
 ## Quick Start with Docker
 
 Pull and run:
