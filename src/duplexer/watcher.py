@@ -166,11 +166,12 @@ class ProcessingHandler(FileSystemEventHandler):
             file_path = file_path.with_name(file_path.name.removesuffix(".ready"))
         if not file_path.match(self.pattern, case_sensitive=False):
             return
-        if file_path in self.processed_files:
-            return
 
         with self.pending_lock:
             if self._stopping:
+                return
+            # Under the lock, so that a file arriving while a run ends is seen here or by that run.
+            if file_path in self.processed_files:
                 return
             if file_path in self.pending_files:
                 # File already pending, cancel old timer and reschedule

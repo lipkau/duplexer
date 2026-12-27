@@ -22,7 +22,7 @@ from conftest import (
 from duplexer.cli import create_process_callback
 from duplexer.interleave import interleave_duplex
 from duplexer.io_utils import read_file_state
-from duplexer.watcher import FileWatcher, ProcessingHandler, _is_watching
+from duplexer.watcher import FileWatcher, ProcessingHandler, _file_identity, _is_watching
 
 
 @contextmanager
@@ -764,6 +764,39 @@ def test_handler_checks_a_file_that_took_the_name_during_processing(temp_dirs, t
     handler._mark_pending(scan)  # as the file's events would
 
     assert wait_until(lambda: processed == [2, 4])
+
+
+def test_handler_notices_a_file_that_arrives_as_a_run_ends(temp_dirs, tmp_path, monkeypatch):
+    """Test that a file moved in just after the run looked for one isn't ignored.
+
+    It sends a single event. Nothing would process it if that were handled before the name is free.
+    """
+    scan = temp_dirs["ingest"] / "scan.pdf"
+    next_scan = tmp_path / "next.pdf"
+    create_test_pdf(next_scan, ["F1", "F2", "B2", "B1"])
+    processed: list[int] = []
+    handler = ProcessingHandler(
+        pattern="*.pdf",
+        process_callback=_archiving_callback(temp_dirs["archive"], processed),
+        require_ready_file=False,
+        stability_seconds=0.05,
+    )
+
+    def look_then_arrive(path: Path):
+        identity = _file_identity(path)
+        if identity is None and next_scan.exists():
+            next_scan.rename(path)
+            event = Thread(target=handler.on_created, args=(FileCreatedEvent(str(path)),))
+            event.start()
+            event.join(timeout=0.2)  # long enough to be handled, unless it waits for the lock
+        return identity
+
+    monkeypatch.setattr("duplexer.watcher._file_identity", look_then_arrive)
+    create_test_pdf(scan, ["F1", "B1"])
+    handler._mark_pending(scan)  # as the file's events would
+
+    assert wait_until(lambda: processed == [2, 4])
+    handler.shutdown()
 
 
 @pytest.mark.parametrize("require_ready_file", [False, True])

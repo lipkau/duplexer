@@ -87,22 +87,32 @@ def _publish(tmp_path: Path, output_path: Path) -> Path:
     return move_to_free_path(tmp_path, output_path)
 
 
-def _leave_new_scan(scan: _Scan) -> None:
-    """Keep the scan that took the name of `scan` in place, for the watcher to process."""
-    logger.warning(
-        f"{scan.path.name} was replaced or changed while it was being processed; "
-        "the new file stays in place and is processed on its own"
-    )
-    # A ready file from before says nothing about the new scan, which may still be incomplete.
+def _has_left(scan: _Scan) -> bool:
+    """
+    Return True if the file of `scan` was deleted, replaced or changed while it was processed.
+
+    What has the name now, if anything, is left in place for the watcher to process.
+    """
+    current = read_file_state(scan.path)
+    if current is None:
+        logger.warning(f"{scan.path.name} was removed while it was being processed")
+    elif is_same_scan(current, scan.state):
+        return False
+    else:
+        logger.warning(
+            f"{scan.path.name} was replaced or changed while it was being processed; "
+            "the new file stays in place and is processed on its own"
+        )
+    # A ready file from before says nothing about a new scan, which may still be incomplete. That
+    # scan can also arrive later, so the ready file goes even if nothing has the name yet.
     if read_file_state(ready_path(scan.path)) == scan.ready_state:
         cleanup_ready_file(scan.path)
+    return True
 
 
 def _archive_original(scan: _Scan, archive_dir: Path) -> None:
     file_path = scan.path
-    current = read_file_state(file_path)
-    if current is not None and not is_same_scan(current, scan.state):
-        _leave_new_scan(scan)
+    if _has_left(scan):
         remove_publish_record(file_path, archive_dir)
     elif safe_move(file_path, archive_dir):
         cleanup_ready_file(file_path)
@@ -144,9 +154,7 @@ def _quarantine(scan: _Scan, failed_dir: Path, tmp_path: Path | None) -> None:
             tmp_path.unlink(missing_ok=True)
         except OSError as e:
             logger.warning(f"Failed to remove temporary output {tmp_path.name}: {e}")
-    current = read_file_state(scan.path)
-    if current is not None and not is_same_scan(current, scan.state):
-        _leave_new_scan(scan)
+    if _has_left(scan):
         return
     safe_move(scan.path, failed_dir)
     cleanup_ready_file(scan.path)
