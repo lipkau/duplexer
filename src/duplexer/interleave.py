@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import BinaryIO
 
 from pypdf import PdfReader, PdfWriter
+from pypdf.generic import ArrayObject, DictionaryObject, IndirectObject, PdfObject, is_null_or_none
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +41,64 @@ def copy_metadata(reader: PdfReader, writer: PdfWriter) -> None:
             logger.debug(f"Copied metadata: {metadata}")
 
 
+def _load(value: PdfObject | None) -> PdfObject | None:
+    """
+    Return the object that `value` is or refers to.
+
+    Raises:
+        DuplexError: If `value` refers to an object that the file doesn't have, or not intact
+    """
+    loaded = value.get_object() if value is not None else None
+    if isinstance(value, IndirectObject) and is_null_or_none(loaded):
+        raise DuplexError(f"object {value.idnum} is missing")
+    return loaded
+
+
+def _check_page(page: DictionaryObject) -> None:
+    """Raise DuplexError if a content stream, image or form that `page` draws is missing."""
+    contents = _load(page.get("/Contents"))
+    if isinstance(contents, ArrayObject):
+        for part in contents:
+            _load(part)
+
+    # A form is drawn with resources of its own, which may lead back to the form.
+    pending = [page]
+    seen: set[int] = set()
+    while pending:
+        resources = _load(pending.pop().get("/Resources"))
+        if not isinstance(resources, DictionaryObject):
+            continue
+        xobjects = _load(resources.get("/XObject"))
+        if not isinstance(xobjects, DictionaryObject) or id(xobjects) in seen:
+            continue
+        seen.add(id(xobjects))
+        drawn = [_load(xobject) for xobject in xobjects.values()]
+        pending += [xobject for xobject in drawn if isinstance(xobject, DictionaryObject)]
+
+
+def _check_complete(reader: PdfReader) -> None:
+    """
+    Raise DuplexError if a page of the PDF, or something that a page draws, is missing.
+
+    pypdf only logs a warning when it can't find an object. It then leaves out the page, so the
+    remaining fronts and backs are paired wrongly, or keeps the page without its image.
+    """
+    total_pages = len(reader.pages)
+    page_tree = reader.root_object["/Pages"]
+    count = page_tree.get("/Count") if isinstance(page_tree, DictionaryObject) else None
+    expected_pages = count.get_object() if count is not None else None
+    # A wrong count alone is harmless when it is too low: no page is missing then.
+    if isinstance(expected_pages, int) and total_pages < expected_pages:
+        raise DuplexError(
+            f"PDF is damaged: only {total_pages} of its {expected_pages} pages can be read"
+        )
+    for number, page in enumerate(reader.pages, start=1):
+        try:
+            _check_page(page)
+        except DuplexError as e:
+            raise DuplexError(f"PDF is damaged: page {number} is incomplete ({e})") from e
+
+
 def interleave_duplex(
     input_path: Path,
     output_path: Path,
@@ -56,8 +115,8 @@ def interleave_duplex(
     count, `insert_blank_lastback` adds a blank last back page the size of the last front.
 
     Raises:
-        DuplexError: If the PDF is unreadable, encrypted or has no pages, or the output can't be
-            written
+        DuplexError: If the PDF is unreadable, damaged, encrypted or has no pages, or the output
+            can't be written
         InvalidPageCountError: If page count is odd and blank insertion is disabled
     """
     logger.info(f"Interleaving {input_path.name} -> {output_path.name}")
@@ -91,6 +150,9 @@ def _interleave(
     # pypdf reads the page tree lazily, so a damaged one only fails here.
     try:
         total_pages = len(reader.pages)
+        _check_complete(reader)
+    except DuplexError:
+        raise
     except Exception as e:
         raise DuplexError(f"Failed to read PDF: {e}") from e
     if total_pages == 0:
