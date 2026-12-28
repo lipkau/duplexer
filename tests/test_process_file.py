@@ -90,6 +90,47 @@ def test_process_pdf_file_invalid_pdf(temp_dirs):
     assert not output_pdf.exists()
 
 
+def test_failed_scan_gets_a_note_with_the_reason(temp_dirs):
+    """Someone who looks for a missing document sees the folder, not the container's log."""
+    input_pdf = temp_dirs["ingest"] / "scan.pdf"
+    create_test_pdf(input_pdf, ["F1", "F2", "B1"])
+    _process(input_pdf, temp_dirs)
+    input_pdf.write_text("not a pdf")
+    _process(input_pdf, temp_dirs)
+
+    failed = temp_dirs["failed"]
+    assert "Page count 3 is odd" in (failed / "scan.pdf.txt").read_text()
+    assert "Failed to read PDF" in (failed / "scan_1.pdf.txt").read_text()
+
+
+def test_note_of_a_retried_scan_is_replaced_when_it_fails_again(temp_dirs):
+    """The name is free again after the retry, so the old note would explain the wrong failure."""
+    input_pdf = temp_dirs["ingest"] / "scan.pdf"
+    create_test_pdf(input_pdf, ["F1", "F2", "B1"])
+    _process(input_pdf, temp_dirs)
+    (temp_dirs["failed"] / "scan.pdf").unlink()
+    input_pdf.write_text("not a pdf")
+    _process(input_pdf, temp_dirs)
+
+    assert sorted(p.name for p in temp_dirs["failed"].iterdir()) == ["scan.pdf", "scan.pdf.txt"]
+    assert "Failed to read PDF" in (temp_dirs["failed"] / "scan.pdf.txt").read_text()
+
+
+def test_failed_scan_is_moved_even_if_the_note_cannot_be_written(temp_dirs, caplog):
+    """The note is an extra: without it, the input must still leave /ingest."""
+    input_pdf = temp_dirs["ingest"] / "scan.pdf"
+    ready_file = temp_dirs["ingest"] / "scan.pdf.ready"
+    input_pdf.write_text("not a pdf")
+    ready_file.touch()
+    (temp_dirs["failed"] / "scan.pdf.txt").mkdir()
+
+    _process(input_pdf, temp_dirs)
+
+    assert (temp_dirs["failed"] / "scan.pdf").exists()
+    assert list(temp_dirs["ingest"].glob("scan.pdf*")) == []
+    assert "Failed to write scan.pdf.txt" in caplog.text
+
+
 def test_process_pdf_file_rejects_a_scan_that_changes_meanwhile(temp_dirs, monkeypatch, caplog):
     """The pages are read one by one, so the output could mix the pages of two scans."""
     input_pdf = temp_dirs["ingest"] / "scan.pdf"

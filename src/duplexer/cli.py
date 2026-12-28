@@ -136,8 +136,27 @@ def _finish_interrupted_run(
     _archive_original(scan, archive_dir)
 
 
-def _quarantine(scan: _Scan, failed_dir: Path, tmp_path: Path | None) -> None:
-    """Move a failed input to `failed_dir`, leaving no temporary output or ready file behind."""
+def _explain_failure(failed_path: Path, reason: str) -> None:
+    """Write `reason` to a text file next to a failed input, for people who don't read the log."""
+    note = failed_path.with_name(f"{failed_path.name}.txt")
+    try:
+        # An older note with this name is about a PDF that has since been taken away.
+        note.write_text(
+            "Duplexer could not process this PDF.\n"
+            f"Reason: {reason}\n"
+            "\n"
+            "The PDF is unchanged. To try again, move it back to the ingest folder.\n",
+            encoding="utf-8",
+        )
+    except (OSError, UnicodeError) as e:
+        logger.warning(f"Failed to write {note.name}: {e}")
+
+
+def _quarantine(scan: _Scan, failed_dir: Path, tmp_path: Path | None, reason: str) -> None:
+    """Move a failed input to `failed_dir` with a note that gives the reason.
+
+    No temporary output or ready file is left behind.
+    """
     if tmp_path is not None:
         # Best effort: an input left in /ingest would be retried, and fail, on every scan.
         try:
@@ -148,7 +167,9 @@ def _quarantine(scan: _Scan, failed_dir: Path, tmp_path: Path | None) -> None:
     if current is not None and not is_same_scan(current, scan.state):
         _leave_new_scan(scan)
         return
-    safe_move(scan.path, failed_dir)
+    failed_path = safe_move(scan.path, failed_dir)
+    if failed_path is not None:
+        _explain_failure(failed_path, reason)
     cleanup_ready_file(scan.path)
 
 
@@ -213,10 +234,10 @@ def process_pdf_file(
 
     except DuplexError as e:
         logger.error(f"Failed to process {file_path.name}: {e}")
-        _quarantine(scan, failed_dir, tmp_path)
+        _quarantine(scan, failed_dir, tmp_path, str(e))
     except Exception as e:
         logger.exception(f"Unexpected error processing {file_path.name}: {e}")
-        _quarantine(scan, failed_dir, tmp_path)
+        _quarantine(scan, failed_dir, tmp_path, f"Unexpected error: {e}")
 
 
 @click.group()
