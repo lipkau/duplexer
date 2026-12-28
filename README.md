@@ -41,7 +41,7 @@ reverse order. Duplexer automatically interleaves these pages into the correct o
 4. Original is archived to `/ingest/archive`
 
 A scan whose name is already taken gets a number: `scan.duplex_1.pdf` in `/completed`, `scan_1.pdf` in the archive.
-If a new scan replaces a file that is still being processed, it stays in `/ingest` and is processed next.
+If a new scan takes the name of a file that is still being processed, it stays in `/ingest` and is processed next.
 The replaced original no longer exists, so only the new one reaches the archive.
 
 On `docker stop`, Duplexer finishes the scans it is processing, then exits. Docker kills the container after 10

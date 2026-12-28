@@ -958,3 +958,19 @@ def test_ready_file_is_kept_only_if_it_is_about_the_new_scan(temp_dirs, monkeypa
 
     assert input_pdf.exists()
     assert ready_file.exists() == signalled
+
+
+@pytest.mark.parametrize("pages", [["F1", "B1"], ["F1"]], ids=["published", "failed"])
+def test_ready_file_of_a_scan_deleted_meanwhile_does_not_wait_for_the_next(
+    temp_dirs, monkeypatch, pages
+):
+    """It would release the next scan with that name while that one is still being uploaded."""
+    input_pdf = temp_dirs["ingest"] / "scan.pdf"
+    ready_file = temp_dirs["ingest"] / "scan.pdf.ready"
+    create_test_pdf(input_pdf, pages)
+    ready_file.touch()
+    _while_interleaving(monkeypatch, input_pdf.unlink)
+
+    _process(input_pdf, temp_dirs)
+
+    assert not ready_file.exists()
